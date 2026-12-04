@@ -2,6 +2,8 @@
 
 > **Built from Dec 1, 2026 onwards for the [Solana Long Tail Hackathon](https://superteam.fun/earn/hackathon/long-tail) — Track 4: Trading & Financial Markets.**
 >
+> **Live Production Terminal:** [https://tailguard-solana-psi.vercel.app/](https://tailguard-solana-psi.vercel.app/) · **WebMCP Manifest:** [`/.well-known/webmcp.json`](https://tailguard-solana-psi.vercel.app/.well-known/webmcp.json)
+>
 > **Market & Onchain Pool Data Powered by [CoinGecko API](https://www.coingecko.com/en/api).**
 
 TailGuard answers the #1 question every Solana long-tail trader and LP faces before clicking Swap or Add Liquidity: **"Are the numbers right, and is the risk handled?"**
