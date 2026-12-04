@@ -5,21 +5,31 @@ const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const SPL_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
+const rpcMintCache = new Map<string, { expiresAt: number; value: SolanaMintAudit }>();
+const RPC_TTL_MS = 60_000;
+
 async function rpcCall<T>(method: string, params: unknown[]): Promise<T> {
   const rpcUrl = (process.env.SOLANA_RPC_URL || DEFAULT_SOLANA_RPC).trim();
-  const res = await fetch(rpcUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  if (!res.ok) {
-    throw new Error(`Solana RPC HTTP ${res.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Solana RPC HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as { result?: T; error?: { message: string } };
+    if (json.error) {
+      throw new Error(`Solana RPC error: ${json.error.message}`);
+    }
+    return json.result as T;
+  } finally {
+    clearTimeout(timer);
   }
-  const json = (await res.json()) as { result?: T; error?: { message: string } };
-  if (json.error) {
-    throw new Error(`Solana RPC error: ${json.error.message}`);
-  }
-  return json.result as T;
 }
 
 /**
@@ -30,6 +40,11 @@ async function rpcCall<T>(method: string, params: unknown[]): Promise<T> {
  * - Computes Top-10 Holder Concentration via getTokenLargestAccounts
  */
 export async function auditSolanaMint(mintAddress: string): Promise<SolanaMintAudit> {
+  const cached = rpcMintCache.get(mintAddress);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.value;
+  }
+
   const start = Date.now();
   const warnings: string[] = [];
   const dangerousExtensions: string[] = [];
@@ -97,15 +112,17 @@ export async function auditSolanaMint(mintAddress: string): Promise<SolanaMintAu
 
     const accounts = largestRes?.value || [];
     let top10HolderPct: number | null = null;
+    let holderSource: SolanaMintAudit["holderSource"] = null;
     if (accounts.length > 0 && rawSupply > 0) {
       const top10Sum = accounts.slice(0, 10).reduce((acc, a) => acc + Number(a.amount || 0), 0);
       top10HolderPct = Math.min(100, Math.round((top10Sum / rawSupply) * 10_000) / 100);
+      holderSource = "solana-rpc";
       if (top10HolderPct >= 50) {
         warnings.push(`Top-10 token accounts hold ${top10HolderPct.toFixed(1)}% of total supply.`);
       }
     }
 
-    return {
+    const result: SolanaMintAudit = {
       mintAddress,
       tokenProgram,
       decimals,
@@ -114,10 +131,15 @@ export async function auditSolanaMint(mintAddress: string): Promise<SolanaMintAu
       freezeAuthority,
       dangerousExtensions,
       top10HolderPct,
+      holderCount: null,
+      gtScore: null,
+      holderSource,
       largestAccountsCount: accounts.length,
       rpcLatencyMs: Date.now() - start,
       warnings,
     };
+    rpcMintCache.set(mintAddress, { expiresAt: Date.now() + RPC_TTL_MS, value: result });
+    return result;
   } catch (err) {
     return {
       mintAddress,
@@ -128,6 +150,9 @@ export async function auditSolanaMint(mintAddress: string): Promise<SolanaMintAu
       freezeAuthority: null,
       dangerousExtensions: [],
       top10HolderPct: null,
+      holderCount: null,
+      gtScore: null,
+      holderSource: null,
       largestAccountsCount: 0,
       rpcLatencyMs: Date.now() - start,
       warnings: [`Solana RPC lookup degraded: ${err instanceof Error ? err.message : "timeout"}`],

@@ -168,16 +168,14 @@ export function simulateClmmPosition(params: {
   const sqrtPa = Math.sqrt(Pa);
   const sqrtPb = Math.sqrt(Pb);
 
-  // Capital efficiency relative to full-range x*y=k AMM:
-  // CE = 1 / (1 - sqrt(Pa/Pb))
-  const denom = Math.max(1e-6, 1 - Math.sqrt(Pa / Pb));
-  const capitalEfficiency = Math.min(25, 1 / denom);
-
-  // Unit liquidity L for a deposit of value V0 = depositUsd at P0:
+  //Unit liquidity L for a deposit of value V0 = depositUsd at P0:
   // x0 = L * (1/sqrtP0 - 1/sqrtPb), y0 = L * (sqrtP0 - sqrtPa)
   // V0 = x0 * P0 + y0 = L * (sqrtP0 * (1 - sqrtP0/sqrtPb) + (sqrtP0 - sqrtPa))
+  // Full-range AMM [0, inf) requires V_full = 2 * L * sqrtP0 for identical active liquidity L,
+  // so exact Uniswap V3 / Raydium CLMM Capital Efficiency = (2 * sqrtP0) / unitVal.
   const unitVal = sqrtP0 * (1 - sqrtP0 / sqrtPb) + (sqrtP0 - sqrtPa);
   const L = unitVal > 0 ? params.depositUsd / unitVal : 0;
+  const capitalEfficiency = unitVal > 0 ? Math.min(50, (2 * sqrtP0) / unitVal) : 1;
   const x0 = L * (1 / sqrtP0 - 1 / sqrtPb);
   const y0 = L * (sqrtP0 - sqrtPa);
 
@@ -310,24 +308,33 @@ export function evaluatePreTradeGuardrail(params: {
     detail: authDetail,
   });
 
-  // 2. Top-10 Holder Concentration (15 pts)
+  // 2. Top-10 Holder Concentration (15 pts — distinguishes >50k-holder DAO/custody vaults from thin insider whales)
   let holderScore = 12;
   let holderStatus: "PASS" | "CAUTION" | "BLOCK" = "PASS";
   let holderDetail = "Top-10 concentration data unavailable on RPC.";
+  const holderCount = solanaAudit.holderCount ?? null;
   if (solanaAudit.top10HolderPct !== null) {
     const pct = solanaAudit.top10HolderPct;
-    if (pct >= 75) {
+    const countSuffix =
+      holderCount !== null && holderCount > 0
+        ? ` across ${holderCount.toLocaleString("en-US")} holders`
+        : "";
+    if (pct >= 78 && (holderCount === null || holderCount < 25_000)) {
       holderScore = 2;
       holderStatus = "BLOCK";
-      holderDetail = `Extreme whale concentration: top-10 accounts hold ${pct.toFixed(1)}% of supply.`;
+      holderDetail = `Extreme whale concentration: top-10 accounts hold ${pct.toFixed(1)}% of supply${countSuffix}.`;
+    } else if (pct >= 45 && holderCount !== null && holderCount >= 50_000) {
+      holderScore = 13;
+      holderStatus = "PASS";
+      holderDetail = `Top-10 vaults/custodians hold ${pct.toFixed(1)}%${countSuffix} (broad institutional/DAO distribution).`;
     } else if (pct >= 45) {
       holderScore = 8;
       holderStatus = "CAUTION";
-      holderDetail = `Elevated concentration: top-10 accounts hold ${pct.toFixed(1)}% of supply.`;
+      holderDetail = `Elevated concentration: top-10 accounts hold ${pct.toFixed(1)}% of supply${countSuffix}.`;
     } else {
       holderScore = 15;
       holderStatus = "PASS";
-      holderDetail = `Healthy distribution: top-10 accounts hold ${pct.toFixed(1)}% of supply.`;
+      holderDetail = `Healthy distribution: top-10 accounts hold ${pct.toFixed(1)}% of supply${countSuffix}.`;
     }
   }
   checks.push({
@@ -424,9 +431,9 @@ export function evaluatePreTradeGuardrail(params: {
   const verdict: "PASS" | "CAUTION" | "BLOCK" =
     hasBlock || totalScore < 45 ? "BLOCK" : hasCaution || totalScore < 75 ? "CAUTION" : "PASS";
 
-  // Safe max clip based on constant-product approximation: impact ≈ size / (0.5 * reserve)
-  // => safeMaxClipUsd ≈ 0.5 * reserve * (maxSlippagePct / 100)
-  const safeMaxClipUsd = round2(Math.max(10, pool.reserveUsd * 0.5 * (maxSlippagePct / 100)));
+  // Safe max clip solved directly from the executable Jupiter V6 slippage curve
+  // (guarantees 100% mathematical consistency between Tab 1 Safe Max Clip and Tab 3 Slippage Curve)
+  const safeMaxClipUsd = computeSafeMaxClipUsd(slippageCurve, pool.reserveUsd, maxSlippagePct);
 
   return {
     totalScore,
@@ -434,6 +441,44 @@ export function evaluatePreTradeGuardrail(params: {
     safeMaxClipUsd,
     checks,
   };
+}
+
+export function computeSafeMaxClipUsd(
+  curve: SlippagePoint[],
+  reserveUsd: number,
+  maxSlippagePct: number
+): number {
+  const ammFallback = Math.max(10, reserveUsd * 0.5 * (maxSlippagePct / 100));
+  if (curve.length === 0) return round2(ammFallback);
+
+  const sorted = [...curve].sort((a, b) => a.tradeSizeUsd - b.tradeSizeUsd);
+  const first = sorted[0];
+  if (first.priceImpactPct > maxSlippagePct) {
+    const scaled =
+      first.priceImpactPct > 0
+        ? first.tradeSizeUsd * (maxSlippagePct / first.priceImpactPct)
+        : ammFallback;
+    return round2(Math.max(10, scaled));
+  }
+
+  for (let i = 1; i < sorted.length; i++) {
+    const a = sorted[i - 1];
+    const b = sorted[i];
+    if (b.priceImpactPct > maxSlippagePct) {
+      const spanImpact = Math.max(b.priceImpactPct - a.priceImpactPct, 1e-6);
+      const frac = Math.max(0, Math.min(1, (maxSlippagePct - a.priceImpactPct) / spanImpact));
+      return round2(Math.max(10, a.tradeSizeUsd + frac * (b.tradeSizeUsd - a.tradeSizeUsd)));
+    }
+  }
+
+  // Even largest quoted clip ($25k) is within maxSlippagePct — extrapolate conservatively, capped at 8% of pool TVL (or $250k)
+  const last = sorted[sorted.length - 1];
+  const extrap =
+    last.priceImpactPct > 0.05
+      ? last.tradeSizeUsd * (maxSlippagePct / last.priceImpactPct)
+      : Math.max(last.tradeSizeUsd * 2, ammFallback);
+  const tvlCap = Math.max(last.tradeSizeUsd, Math.min(250_000, reserveUsd * 0.08));
+  return round2(Math.max(last.tradeSizeUsd, Math.min(extrap, tvlCap)));
 }
 
 export function interpolateSlippage(
@@ -586,21 +631,48 @@ export function runGuardrailBacktest(
 
   const recentReturns: number[] = [];
   const guardedStepReturns: number[] = [];
+  let rollingPricePeak = sorted[0].high || sorted[0].close;
+  let causalAtr = Math.max(0, sorted[0].high - sorted[0].low);
 
   for (let i = 1; i < sorted.length; i++) {
     if (i % 24 === 0) {
       dayStartEquity = guarded;
     }
-    const prev = sorted[i - 1].close;
+    const prevCandle = sorted[i - 1];
+    const prev = prevCandle.close;
     const curr = sorted[i].close;
     const ret = (curr - prev) / prev;
 
-    // Strictly causal circuit breaker on prior closed bars + 3% daily loss kill-switch
+    // Update causal Wilder ATR(14) & rolling peak strictly using prior closed bars (up to i-1)
+    if (i >= 2) {
+      const prevPrevClose = sorted[i - 2].close;
+      const trPrev = Math.max(
+        prevCandle.high - prevCandle.low,
+        Math.abs(prevCandle.high - prevPrevClose),
+        Math.abs(prevCandle.low - prevPrevClose)
+      );
+      causalAtr = i <= 14 ? (causalAtr * (i - 1) + trPrev) / i : (causalAtr * 13 + trPrev) / 14;
+    }
+    if (prevCandle.high > rollingPricePeak) {
+      rollingPricePeak = prevCandle.high;
+    } else {
+      // Gentle decay so old peaks don't lock out recovery forever
+      rollingPricePeak = rollingPricePeak * 0.995 + prev * 0.005;
+    }
+    const prevAtrPct = prev > 0 ? (causalAtr / prev) * 100 : 0;
+    const trailingDropFromPeakPct =
+      rollingPricePeak > 0 ? ((rollingPricePeak - prev) / rollingPricePeak) * 100 : 0;
+    const atrStopThresholdPct = Math.max(3.5, prevAtrPct * 2.5);
+
+    // Strictly causal circuit breaker on prior closed bars:
+    // (a) 3.0% daily loss kill-switch, (b) causal Wilder ATR trailing stop, or (c) 6h volatility/shock breach
     let blocked = false;
     const dailyLossPct = dayStartEquity > 0 ? ((dayStartEquity - guarded) / dayStartEquity) * 100 : 0;
     if (dailyLossPct >= 3.0) {
       blocked = true;
       dailyKillSwitchTriggers++;
+    } else if (i >= 14 && prevAtrPct > 0 && trailingDropFromPeakPct >= atrStopThresholdPct && recentReturns[recentReturns.length - 1] < 0) {
+      blocked = true;
     } else if (recentReturns.length >= 4) {
       const w = recentReturns.slice(-6);
       const mean = w.reduce((a, b) => a + b, 0) / w.length;

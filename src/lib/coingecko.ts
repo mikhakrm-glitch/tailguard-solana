@@ -230,3 +230,69 @@ export async function fetchPoolOhlcvHours(
 
   return { candles, mode };
 }
+
+export interface CoinGeckoTokenOnchainInfo {
+  holdersCount: number | null;
+  top10HolderPct: number | null;
+  gtScore: number | null;
+  mintAuthorityActive: boolean | null;
+  freezeAuthorityActive: boolean | null;
+  decimals: number | null;
+}
+
+/**
+ * Fetches rich on-chain token holder distribution & security metadata from
+ * CoinGecko Onchain `/networks/solana/tokens/{mint}/info` (solves public RPC
+ * `getTokenLargestAccounts` limits on >100k-holder tokens such as JUP/BONK/WIF).
+ */
+export async function fetchTokenOnchainInfo(
+  mintAddress: string
+): Promise<CoinGeckoTokenOnchainInfo | null> {
+  if (!mintAddress) return null;
+  try {
+    const { data } = await fetchCgJson<{
+      data?: {
+        attributes?: {
+          decimals?: number | null;
+          gt_score?: number | null;
+          mint_authority?: string | null;
+          freeze_authority?: string | null;
+          holders?: {
+            count?: number | null;
+            distribution_percentage?: {
+              top_10?: string | number | null;
+            };
+          };
+        };
+      };
+    }>(`/networks/solana/tokens/${encodeURIComponent(mintAddress)}/info`);
+
+    const attr = data?.data?.attributes;
+    if (!attr) return null;
+
+    const top10Raw = attr.holders?.distribution_percentage?.top_10;
+    const top10Parsed =
+      top10Raw !== undefined && top10Raw !== null ? parseFloat(String(top10Raw)) : NaN;
+
+    return {
+      holdersCount:
+        typeof attr.holders?.count === "number" && Number.isFinite(attr.holders.count)
+          ? attr.holders.count
+          : null,
+      top10HolderPct: Number.isFinite(top10Parsed)
+        ? Math.min(100, Math.max(0, Math.round(top10Parsed * 100) / 100))
+        : null,
+      gtScore:
+        typeof attr.gt_score === "number" && Number.isFinite(attr.gt_score)
+          ? Math.round(attr.gt_score * 10) / 10
+          : null,
+      mintAuthorityActive:
+        attr.mint_authority === "yes" ? true : attr.mint_authority === "no" ? false : null,
+      freezeAuthorityActive:
+        attr.freeze_authority === "yes" ? true : attr.freeze_authority === "no" ? false : null,
+      decimals: typeof attr.decimals === "number" ? attr.decimals : null,
+    };
+  } catch {
+    return null;
+  }
+}

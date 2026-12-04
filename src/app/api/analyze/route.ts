@@ -4,6 +4,7 @@ import {
   fetchPoolsByTokenMint,
   fetchSingleSolanaPool,
   fetchSolanaTrendingPools,
+  fetchTokenOnchainInfo,
 } from "@/lib/coingecko";
 import {
   computeVolatilityMetrics,
@@ -44,13 +45,45 @@ export async function GET(request: Request) {
       dataSourceMode = trending.mode;
     }
 
-    const [ohlcvRes, altPoolsRes, solanaAudit] = await Promise.all([
+    const [ohlcvRes, altPoolsRes, rawSolanaAudit, cgTokenInfo] = await Promise.all([
       fetchPoolOhlcvHours(pool.poolAddress, 120).catch(() => ({ candles: [], mode: dataSourceMode })),
       pool.baseTokenAddress
         ? fetchPoolsByTokenMint(pool.baseTokenAddress).catch(() => ({ pools: [], mode: dataSourceMode }))
         : Promise.resolve({ pools: [], mode: dataSourceMode }),
       auditSolanaMint(pool.baseTokenAddress),
+      pool.baseTokenAddress ? fetchTokenOnchainInfo(pool.baseTokenAddress) : Promise.resolve(null),
     ]);
+
+    // Fuse Solana Mainnet RPC audit with CoinGecko Onchain /tokens/{mint}/info so
+    // >100k-holder tokens (JUP, BONK, WIF) never degrade to "Top-10 Holders: N/A"
+    const solanaAudit = {
+      ...rawSolanaAudit,
+      decimals:
+        rawSolanaAudit.tokenProgram !== "Unknown"
+          ? rawSolanaAudit.decimals
+          : (cgTokenInfo?.decimals ?? rawSolanaAudit.decimals),
+      top10HolderPct: rawSolanaAudit.top10HolderPct ?? cgTokenInfo?.top10HolderPct ?? null,
+      holderCount: cgTokenInfo?.holdersCount ?? rawSolanaAudit.holderCount ?? null,
+      gtScore: cgTokenInfo?.gtScore ?? null,
+      holderSource:
+        rawSolanaAudit.top10HolderPct !== null
+          ? ("solana-rpc" as const)
+          : cgTokenInfo?.top10HolderPct !== null && cgTokenInfo?.top10HolderPct !== undefined
+            ? ("coingecko-onchain" as const)
+            : null,
+      mintAuthority:
+        rawSolanaAudit.tokenProgram !== "Unknown"
+          ? rawSolanaAudit.mintAuthority
+          : cgTokenInfo?.mintAuthorityActive
+            ? "active-via-coingecko-onchain"
+            : null,
+      freezeAuthority:
+        rawSolanaAudit.tokenProgram !== "Unknown"
+          ? rawSolanaAudit.freezeAuthority
+          : cgTokenInfo?.freezeAuthorityActive
+            ? "active-via-coingecko-onchain"
+            : null,
+    };
 
     const [slippageCurve, roundTrip] = await Promise.all([
       fetchSlippageCurve(pool.baseTokenAddress, pool.priceUsd, pool.reserveUsd, solanaAudit.decimals),

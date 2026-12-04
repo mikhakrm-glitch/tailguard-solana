@@ -35,6 +35,9 @@ export interface SolanaMintAudit {
   freezeAuthority: string | null;
   dangerousExtensions: string[];
   top10HolderPct: number | null;
+  holderCount?: number | null;
+  gtScore?: number | null;
+  holderSource?: "solana-rpc" | "coingecko-onchain" | null;
   largestAccountsCount: number;
   rpcLatencyMs: number;
   warnings: string[];

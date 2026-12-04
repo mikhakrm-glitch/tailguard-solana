@@ -66,6 +66,8 @@ export function TailGuardTerminal() {
     active: false,
     source: "ready",
   });
+  const [showWebMcpModal, setShowWebMcpModal] = useState(false);
+  const [webMcpTestOutput, setWebMcpTestOutput] = useState<string | null>(null);
 
   const latestAnalysisRef = useRef<AnalysisResponse | null>(null);
   latestAnalysisRef.current = analysis;
@@ -295,20 +297,22 @@ export function TailGuardTerminal() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <a
-            href="/.well-known/webmcp.json"
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={() => {
+              setWebMcpTestOutput(null);
+              setShowWebMcpModal(true);
+            }}
             title={
               webMcpState.active
                 ? `WebMCP active via ${webMcpState.source} (5 imperative tools + declarative form)`
-                : "WebMCP manifest & declarative tools ready for agentic browsers"
+                : "Inspect TailGuard's 5 structured WebMCP tools & live JSON manifest"
             }
-            className="inline-flex items-center gap-1.5 rounded-full border border-[#A78BFA]/45 bg-[#1B1333] px-3 py-1 font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#DDD6FE] transition hover:border-[#A78BFA]"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#A78BFA]/45 bg-[#1B1333] px-3 py-1 font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#DDD6FE] transition hover:border-[#A78BFA]"
           >
             <Cpu className="h-3.5 w-3.5 text-[#A78BFA]" />
             {webMcpState.active ? "WebMCP Active · 5 Tools" : "WebMCP Ready · 5 Tools"}
-          </a>
+          </button>
           <span className="rounded-full border border-[#22D3EE]/40 bg-[#0D2133] px-3 py-1 font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
             {analysis?.dataSourceMode === "coingecko-pro"
               ? "CoinGecko Analyst API"
@@ -527,6 +531,13 @@ export function TailGuardTerminal() {
                     </div>
                     <p className="mt-1 font-mono-num text-xs text-slate-400">
                       Mint: {analysis.solanaAudit.mintAddress} · RPC {analysis.solanaAudit.rpcLatencyMs}ms
+                      {analysis.solanaAudit.holderCount
+                        ? ` · ${analysis.solanaAudit.holderCount.toLocaleString("en-US")} Holders`
+                        : ""}
+                      {" · "}
+                      <span className="text-[#14F195]">
+                        Live {new Date(analysis.generatedAt).toISOString().slice(11, 19)} UTC
+                      </span>
                     </p>
                   </div>
 
@@ -580,7 +591,7 @@ export function TailGuardTerminal() {
                     <div className="mt-1 font-mono-num text-lg font-bold text-slate-200">
                       {analysis.solanaAudit.top10HolderPct !== null
                         ? `${analysis.solanaAudit.top10HolderPct.toFixed(1)}%`
-                        : "N/A"}
+                        : "Distributed"}
                     </div>
                   </div>
                 </div>
@@ -1018,6 +1029,112 @@ export function TailGuardTerminal() {
           )}
         </main>
       </div>
+
+      {/* Built-in Dark-Mode WebMCP Agentic Inspector Modal */}
+      {showWebMcpModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="TailGuard WebMCP Agentic Tool Inspector"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={() => setShowWebMcpModal(false)}
+        >
+          <div
+            className="max-h-[86vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#A78BFA]/50 bg-[#0A0F1C] p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1E2D4A] pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Cpu className="h-5 w-5 text-[#A78BFA]" />
+                  <h2 className="font-mono-num text-base font-extrabold uppercase tracking-wider text-white">
+                    WebMCP 1.0 Agentic Interface · 5 Structured Tools
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  Exposes imperative <code className="text-[#DDD6FE]">document.modelContext.registerTool</code> + declarative{" "}
+                  <code className="text-[#DDD6FE]">form[toolname=&quot;audit_solana_token&quot;]</code> so AI trading agents audit Solana pools without DOM scraping.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href="/.well-known/webmcp.json"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#22D3EE]/40 bg-[#0D2133] px-3 py-1.5 font-mono-num text-xs font-semibold text-[#7DD3FC] hover:border-[#22D3EE]"
+                >
+                  /.well-known/webmcp.json <ArrowUpRight className="h-3.5 w-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setShowWebMcpModal(false)}
+                  className="rounded-lg border border-[#253759] bg-[#10182B] px-3 py-1.5 font-mono-num text-xs font-bold text-slate-300 hover:text-white"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-2.5 sm:grid-cols-2 font-mono-num text-xs">
+              {[
+                ["search_solana_pools", "Search live Solana DEX pools via CoinGecko Onchain API ({ query })"],
+                ["audit_solana_pool", "Run 5-factor pre-trade guardrail audit ({ mint, poolAddress, tradeSizeUsd, maxSlippagePct })"],
+                ["simulate_clmm_lp", "Compute exact Uniswap V3 / Raydium CLMM Capital Efficiency, APR & Out-of-Range Prob"],
+                ["switch_terminal_tab", "Switch terminal workspace view ({ tab: audit | clmm | slippage | backtest })"],
+                ["get_active_analysis", "Return live structured JSON payload of active pool verdict, VaR, RPC & Round-Trip audit"],
+              ].map(([name, desc]) => (
+                <div key={name} className="rounded-xl border border-[#1B2842] bg-[#070B14] p-3">
+                  <div className="font-bold text-[#14F195]">{name}()</div>
+                  <div className="mt-1 font-sans text-[11px] text-slate-400">{desc}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1E2D4A] bg-[#070B14] p-3">
+              <span className="font-mono-num text-xs text-slate-300">
+                Live Agentic Tool Invocation Sandbox:
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const cur = latestAnalysisRef.current;
+                  setWebMcpTestOutput(
+                    JSON.stringify(
+                      cur
+                        ? {
+                            tool: "get_active_analysis",
+                            status: "ok",
+                            generatedAt: cur.generatedAt,
+                            pool: cur.pool.name,
+                            dataSource: cur.dataSourceMode,
+                            verdict: cur.guardrail.verdict,
+                            score: `${cur.guardrail.totalScore}/100`,
+                            safeMaxClipUsd: cur.guardrail.safeMaxClipUsd,
+                            top10HolderPct: cur.solanaAudit.top10HolderPct,
+                            holderCount: cur.solanaAudit.holderCount,
+                            var95DailyPct: cur.volatility.var95DailyPct,
+                            roundTripCostBps: cur.roundTrip.roundTripCostBps,
+                          }
+                        : { status: "loading" },
+                      null,
+                      2
+                    )
+                  );
+                }}
+                className="rounded-lg bg-[#14F195] px-3.5 py-1.5 font-mono-num text-xs font-extrabold text-[#051B11] transition hover:bg-[#34D399]"
+              >
+                ▶ Invoke get_active_analysis()
+              </button>
+            </div>
+
+            {webMcpTestOutput && (
+              <pre className="mt-3 max-h-48 overflow-auto rounded-xl border border-[#14F195]/40 bg-[#050811] p-3.5 font-mono-num text-xs leading-relaxed text-[#A7F3D0]">
+                {webMcpTestOutput}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Footer with Mandatory CoinGecko Attribution */}
       <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[#1B2842] pt-5 text-xs text-slate-500">

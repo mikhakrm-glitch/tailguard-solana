@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeSafeMaxClipUsd,
   computeVolatilityMetrics,
   erf,
   evaluatePreTradeGuardrail,
+  interpolateSlippage,
   normalCdf,
   runGuardrailBacktest,
   simulateClmmPosition,
@@ -189,5 +191,31 @@ describe("TailGuard quantitative math engine", () => {
     });
     expect(ev.verdict).toBe("BLOCK");
     expect(ev.checks.find((c) => c.id === "execution-slippage")?.status).toBe("BLOCK");
+  });
+
+  it("computes exact Uniswap V3 CLMM capital efficiency and curve-consistent Safe Max Clip", () => {
+    const sim = simulateClmmPosition({
+      currentPriceUsd: 100,
+      lowerPct: -20,
+      upperPct: 25,
+      depositUsd: 10_000,
+      horizonDays: 7,
+      feeTierBps: 25,
+      reserveUsd: 1_000_000,
+      volume24hUsd: 500_000,
+      annualizedVolPct: 80,
+    });
+    // Exact Uniswap V3 whitepaper formula at [-20%, +25%] (Pa=80, Pb=125): 2 / (2 - 2*sqrt(0.8)) ≈ 9.47x
+    expect(sim.capitalEfficiencyMultiplier).toBeCloseTo(9.47, 1);
+
+    const curve = [
+      { tradeSizeUsd: 250, priceImpactPct: 0.1, estimatedOutputTokens: 250, routeSource: "jupiter-v6" as const, routeLabel: "Jup" },
+      { tradeSizeUsd: 1000, priceImpactPct: 0.4, estimatedOutputTokens: 996, routeSource: "jupiter-v6" as const, routeLabel: "Jup" },
+      { tradeSizeUsd: 5000, priceImpactPct: 1.2, estimatedOutputTokens: 4940, routeSource: "jupiter-v6" as const, routeLabel: "Jup" },
+      { tradeSizeUsd: 25000, priceImpactPct: 3.2, estimatedOutputTokens: 24200, routeSource: "jupiter-v6" as const, routeLabel: "Jup" },
+    ];
+    const safeClip = computeSafeMaxClipUsd(curve, 500_000, 1.5);
+    expect(safeClip).toBeCloseTo(8000, 0);
+    expect(interpolateSlippage(curve, safeClip, 500_000)).toBeCloseTo(1.5, 2);
   });
 });
