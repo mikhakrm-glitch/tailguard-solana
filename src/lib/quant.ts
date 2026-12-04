@@ -1,15 +1,18 @@
 import type {
   BacktestPoint,
   BacktestSummary,
+  BlockBootstrapSummary,
   ClmmPoint,
   ClmmSimulation,
   GuardrailCheck,
   GuardrailEvaluation,
   OhlcvCandle,
   PoolCandidate,
+  RoundTripAudit,
   SlippagePoint,
   SolanaMintAudit,
   VolatilityMetrics,
+  WalkForwardFold,
 } from "./types";
 
 /**
@@ -99,11 +102,17 @@ export function computeVolatilityMetrics(
   const buyPressurePct = totalTx > 0 ? (buys24h / totalTx) * 100 : 50;
   const volumeToTvlRatio = reserveUsd > 0 ? volume24hUsd / reserveUsd : 0;
 
+  // Causal Wilder ATR(14) as % of latest close
+  const atr14Pct = computeWilderAtrPct(sorted, 14);
+  const recommendedStopPct = round2(Math.max(1.5, atr14Pct * 2));
+
   return {
     candleCount: sorted.length,
     hourlyVolPct: round2(hourlyVol * 100),
     dailyVolPct: round2(dailyVol * 100),
     annualizedVolPct: round2(annualizedVol * 100),
+    atr14Pct,
+    recommendedStopPct,
     var95DailyPct: round2(Math.min(var95Daily * 100, 99.5)),
     var99DailyPct: round2(Math.min(var99Daily * 100, 99.9)),
     cvar95DailyPct: round2(Math.min(cvar95Daily * 100, 99.9)),
@@ -111,6 +120,30 @@ export function computeVolatilityMetrics(
     volumeToTvlRatio: round2(volumeToTvlRatio),
     buyPressurePct: round2(buyPressurePct),
   };
+}
+
+/**
+ * Causal O(n) Wilder Average True Range (ATR) expressed as % of latest close.
+ */
+export function computeWilderAtrPct(sortedCandles: OhlcvCandle[], period = 14): number {
+  const n = sortedCandles.length;
+  if (n <= period) return 0;
+  const trs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const c = sortedCandles[i];
+    if (i === 0) {
+      trs.push(Math.max(0, c.high - c.low));
+    } else {
+      const prevC = sortedCandles[i - 1].close;
+      trs.push(Math.max(c.high - c.low, Math.abs(c.high - prevC), Math.abs(c.low - prevC)));
+    }
+  }
+  let atr = trs.slice(1, period + 1).reduce((a, b) => a + b, 0) / period;
+  for (let i = period + 1; i < n; i++) {
+    atr = (atr * (period - 1) + trs[i]) / period;
+  }
+  const lastClose = sortedCandles[n - 1].close;
+  return lastClose > 0 ? round2((atr / lastClose) * 100) : 0;
 }
 
 /**
@@ -242,10 +275,11 @@ export function evaluatePreTradeGuardrail(params: {
   solanaAudit: SolanaMintAudit;
   volatility: VolatilityMetrics;
   slippageCurve: SlippagePoint[];
+  roundTrip?: RoundTripAudit;
   tradeSizeUsd: number;
   maxSlippagePct: number;
 }): GuardrailEvaluation {
-  const { pool, solanaAudit, volatility, slippageCurve, tradeSizeUsd, maxSlippagePct } = params;
+  const { pool, solanaAudit, volatility, slippageCurve, roundTrip, tradeSizeUsd, maxSlippagePct } = params;
   const checks: GuardrailCheck[] = [];
 
   // 1. Mint & Freeze Authority + Token-2022 Extensions (25 pts)
@@ -353,23 +387,30 @@ export function evaluatePreTradeGuardrail(params: {
     detail: volDetail,
   });
 
-  // 5. Execution Slippage Impact vs User Guardrail Limit (20 pts)
+  // 5. Execution Slippage Impact & Round-Trip Buy/Sell Asymmetry vs User Limit (20 pts)
   const estImpactPct = interpolateSlippage(slippageCurve, tradeSizeUsd, pool.reserveUsd);
   let slipScore = 20;
   let slipStatus: "PASS" | "CAUTION" | "BLOCK" = "PASS";
   let slipDetail = `Estimated impact ${estImpactPct.toFixed(2)}% is within your ${maxSlippagePct.toFixed(2)}% limit.`;
-  if (estImpactPct > maxSlippagePct) {
+  if (roundTrip?.honeypotFlag) {
+    slipScore = 0;
+    slipStatus = "BLOCK";
+    slipDetail = `BLOCKED: ${roundTrip.detail}`;
+  } else if (estImpactPct > maxSlippagePct) {
     slipScore = 2;
     slipStatus = "BLOCK";
     slipDetail = `Impact ${estImpactPct.toFixed(2)}% breaches your ${maxSlippagePct.toFixed(2)}% circuit-breaker ceiling.`;
-  } else if (estImpactPct > maxSlippagePct * 0.65) {
+  } else if (estImpactPct > maxSlippagePct * 0.65 || (roundTrip && roundTrip.asymmetryPct >= 2.5)) {
     slipScore = 12;
     slipStatus = "CAUTION";
-    slipDetail = `Impact ${estImpactPct.toFixed(2)}% approaches your ${maxSlippagePct.toFixed(2)}% ceiling.`;
+    slipDetail =
+      roundTrip && roundTrip.asymmetryPct >= 2.5
+        ? `Sell-side impact exceeds buy-side by ${roundTrip.asymmetryPct.toFixed(2)}% (${roundTrip.roundTripCostBps} bps round-trip).`
+        : `Impact ${estImpactPct.toFixed(2)}% approaches your ${maxSlippagePct.toFixed(2)}% ceiling.`;
   }
   checks.push({
     id: "execution-slippage",
-    label: "Executable Price Impact vs Max Slippage",
+    label: "Executable Slippage & Round-Trip Symmetry",
     category: "Execution",
     status: slipStatus,
     score: slipScore,
@@ -419,15 +460,85 @@ export function interpolateSlippage(
   return Math.min(95, last.priceImpactPct * (tradeSizeUsd / Math.max(last.tradeSizeUsd, 1)));
 }
 
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function runBlockBootstrap(
+  hourlyReturns: number[],
+  paths = 500,
+  blockHours = 6
+): BlockBootstrapSummary {
+  const n = hourlyReturns.length;
+  if (n < 4) {
+    return {
+      paths,
+      blockHours,
+      probPositivePct: 0,
+      p05ReturnPct: 0,
+      p50ReturnPct: 0,
+      p95ReturnPct: 0,
+      p95MaxDrawdownPct: 0,
+    };
+  }
+  const rng = mulberry32(20261204);
+  const finalRets: number[] = [];
+  const maxDds: number[] = [];
+
+  for (let p = 0; p < paths; p++) {
+    let eq = 1.0;
+    let peak = 1.0;
+    let maxDd = 0;
+    let steps = 0;
+    while (steps < n) {
+      const start = Math.floor(rng() * n);
+      for (let b = 0; b < blockHours && steps < n; b++) {
+        const r = hourlyReturns[(start + b) % n];
+        eq *= 1 + r;
+        if (eq > peak) peak = eq;
+        const dd = (peak - eq) / Math.max(peak, 1e-9);
+        if (dd > maxDd) maxDd = dd;
+        steps++;
+      }
+    }
+    finalRets.push((eq - 1) * 100);
+    maxDds.push(maxDd * 100);
+  }
+
+  finalRets.sort((a, b) => a - b);
+  maxDds.sort((a, b) => a - b);
+  const posCount = finalRets.filter((r) => r > 0).length;
+  const pct = (arr: number[], q: number) => arr[Math.min(arr.length - 1, Math.floor(q * arr.length))];
+
+  return {
+    paths,
+    blockHours,
+    probPositivePct: round2((posCount / paths) * 100),
+    p05ReturnPct: round2(pct(finalRets, 0.05)),
+    p50ReturnPct: round2(pct(finalRets, 0.5)),
+    p95ReturnPct: round2(pct(finalRets, 0.95)),
+    p95MaxDrawdownPct: round2(pct(maxDds, 0.95)),
+  };
+}
+
 /**
- * Deterministic Historical Stress Backtest on real CoinGecko hourly OHLCV:
- * Compares unguarded buy-and-hold vs TailGuard's volatility/drawdown circuit breaker
- * (steps to USDC when rolling 6h volatility or 6h drawdown breaches the risk ceiling).
+ * Deterministic Zero-Lookahead Historical Stress Backtest on real CoinGecko hourly OHLCV:
+ * - Strictly closed-bar signals (rolling 6h volatility/drawdown + 3.0% daily kill-switch)
+ * - Models live Jupiter round-trip friction AND 2x friction stress test
+ * - Computes 3 chronological Walk-Forward folds + 500-path 6h Block Bootstrap
  */
 export function runGuardrailBacktest(
   candles: OhlcvCandle[],
   initialCapitalUsd = 10_000,
-  volCeilingHourlyPct = 4.5
+  volCeilingHourlyPct = 4.5,
+  roundTripFrictionBps = 40
 ): BacktestSummary {
   const sorted = [...candles]
     .filter((c) => Number.isFinite(c.close) && c.close > 0)
@@ -436,22 +547,32 @@ export function runGuardrailBacktest(
   if (sorted.length < 2) {
     return {
       initialCapitalUsd,
+      roundTripFrictionBps,
       unguardedFinalUsd: initialCapitalUsd,
       guardedFinalUsd: initialCapitalUsd,
+      twoXFrictionFinalUsd: initialCapitalUsd,
       unguardedMaxDrawdownPct: 0,
       guardedMaxDrawdownPct: 0,
       blockedHoursCount: 0,
+      dailyKillSwitchTriggers: 0,
+      walkForwardFolds: [],
+      bootstrap: runBlockBootstrap([]),
       points: [],
     };
   }
 
+  const oneWayCost = (roundTripFrictionBps / 2) / 10_000;
   let unguarded = initialCapitalUsd;
   let guarded = initialCapitalUsd;
+  let guarded2x = initialCapitalUsd;
   let peakU = initialCapitalUsd;
   let peakG = initialCapitalUsd;
   let maxDdU = 0;
   let maxDdG = 0;
   let blockedHoursCount = 0;
+  let dailyKillSwitchTriggers = 0;
+  let wasBlocked = false;
+  let dayStartEquity = initialCapitalUsd;
 
   const points: BacktestPoint[] = [
     {
@@ -464,15 +585,23 @@ export function runGuardrailBacktest(
   ];
 
   const recentReturns: number[] = [];
+  const guardedStepReturns: number[] = [];
 
   for (let i = 1; i < sorted.length; i++) {
+    if (i % 24 === 0) {
+      dayStartEquity = guarded;
+    }
     const prev = sorted[i - 1].close;
     const curr = sorted[i].close;
     const ret = (curr - prev) / prev;
 
-    // Evaluate circuit breaker strictly on PRIOR rolling 6h window (zero lookahead bias!)
+    // Strictly causal circuit breaker on prior closed bars + 3% daily loss kill-switch
     let blocked = false;
-    if (recentReturns.length >= 4) {
+    const dailyLossPct = dayStartEquity > 0 ? ((dayStartEquity - guarded) / dayStartEquity) * 100 : 0;
+    if (dailyLossPct >= 3.0) {
+      blocked = true;
+      dailyKillSwitchTriggers++;
+    } else if (recentReturns.length >= 4) {
       const w = recentReturns.slice(-6);
       const mean = w.reduce((a, b) => a + b, 0) / w.length;
       const std = Math.sqrt(w.reduce((acc, r) => acc + (r - mean) * (r - mean), 0) / w.length);
@@ -483,12 +612,27 @@ export function runGuardrailBacktest(
     }
 
     unguarded *= 1 + ret;
+    const prevGuarded = guarded;
+
+    // Charge realistic one-way friction whenever stepping in or out of USDC safety mode
+    const switchedState = blocked !== wasBlocked;
     if (blocked) {
       blockedHoursCount++;
-      // In USDC safety mode: 0 exposure during volatility spike
+      if (switchedState) {
+        guarded *= 1 - oneWayCost;
+        guarded2x *= 1 - Math.min(0.25, oneWayCost * 2);
+      }
     } else {
+      if (switchedState) {
+        guarded *= 1 - oneWayCost;
+        guarded2x *= 1 - Math.min(0.25, oneWayCost * 2);
+      }
       guarded *= 1 + ret;
+      guarded2x *= 1 + ret;
     }
+    wasBlocked = blocked;
+
+    guardedStepReturns.push(prevGuarded > 0 ? (guarded - prevGuarded) / prevGuarded : 0);
 
     if (unguarded > peakU) peakU = unguarded;
     if (guarded > peakG) peakG = guarded;
@@ -505,13 +649,37 @@ export function runGuardrailBacktest(
     });
   }
 
+  // 3-Fold Chronological Walk-Forward Summary
+  const walkForwardFolds: WalkForwardFold[] = [];
+  if (points.length >= 9) {
+    const foldSize = Math.floor((points.length - 1) / 3);
+    for (let f = 0; f < 3; f++) {
+      const sIdx = f * foldSize;
+      const eIdx = f === 2 ? points.length - 1 : (f + 1) * foldSize;
+      const pStart = points[sIdx];
+      const pEnd = points[eIdx];
+      const blockedInFold = points.slice(sIdx + 1, eIdx + 1).filter((p) => p.blocked).length;
+      walkForwardFolds.push({
+        fold: f + 1,
+        unguardedReturnPct: round2(((pEnd.unguardedEquity - pStart.unguardedEquity) / Math.max(pStart.unguardedEquity, 1)) * 100),
+        guardedReturnPct: round2(((pEnd.guardedEquity - pStart.guardedEquity) / Math.max(pStart.guardedEquity, 1)) * 100),
+        blockedHours: blockedInFold,
+      });
+    }
+  }
+
   return {
     initialCapitalUsd,
+    roundTripFrictionBps,
     unguardedFinalUsd: round2(unguarded),
     guardedFinalUsd: round2(guarded),
+    twoXFrictionFinalUsd: round2(guarded2x),
     unguardedMaxDrawdownPct: round2(maxDdU * 100),
     guardedMaxDrawdownPct: round2(maxDdG * 100),
     blockedHoursCount,
+    dailyKillSwitchTriggers,
+    walkForwardFolds,
+    bootstrap: runBlockBootstrap(guardedStepReturns, 500, 6),
     points,
   };
 }

@@ -1,4 +1,4 @@
-import type { SlippagePoint, SolanaMintAudit } from "./types";
+import type { RoundTripAudit, SlippagePoint, SolanaMintAudit } from "./types";
 
 const DEFAULT_SOLANA_RPC = "https://api.mainnet-beta.solana.com";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -215,4 +215,120 @@ export async function fetchSlippageCurve(
   );
 
   return results;
+}
+
+/**
+ * Live Round-Trip Buy -> Sell Execution Audit via Jupiter V6 (USDC -> Token -> USDC):
+ * Detects asymmetric sell-tax / hidden Token-2022 transfer fees / one-way honeypots
+ * and measures live CoinGecko Mid vs Jupiter Executable Price Divergence (bps).
+ */
+export async function auditRoundTripExecution(
+  targetMint: string,
+  coingeckoPriceUsd: number,
+  reserveUsd: number,
+  decimals: number,
+  probeUsd = 1_000
+): Promise<RoundTripAudit> {
+  if (targetMint === USDC_MINT) {
+    return {
+      probeUsd,
+      buyImpactPct: 0.01,
+      sellImpactPct: 0.01,
+      roundTripCostBps: 2,
+      asymmetryPct: 0,
+      coingeckoVsJupiterBps: 0,
+      honeypotFlag: false,
+      source: "jupiter-v6",
+      detail: "Direct USDC quote — zero asymmetric sell risk.",
+    };
+  }
+
+  const rawUsdcIn = Math.round(probeUsd * 1_000_000);
+  try {
+    const c1 = new AbortController();
+    const t1 = setTimeout(() => c1.abort(), 4500);
+    const buyRes = await fetch(
+      `https://lite-api.jup.ag/swap/v1/quote?inputMint=${USDC_MINT}&outputMint=${encodeURIComponent(
+        targetMint
+      )}&amount=${rawUsdcIn}&slippageBps=500`,
+      { headers: { Accept: "application/json" }, signal: c1.signal }
+    );
+    clearTimeout(t1);
+
+    if (buyRes.ok) {
+      const buyQ = (await buyRes.json()) as { outAmount?: string; priceImpactPct?: string };
+      if (buyQ.outAmount && Number(buyQ.outAmount) > 0) {
+        const buyImpactPct = Math.abs(parseFloat(buyQ.priceImpactPct || "0")) * 100;
+        const tokensBought = Number(buyQ.outAmount) / Math.pow(10, decimals);
+        const jupExecPrice = tokensBought > 0 ? probeUsd / tokensBought : coingeckoPriceUsd;
+        const coingeckoVsJupiterBps =
+          coingeckoPriceUsd > 0
+            ? Math.round((Math.abs(jupExecPrice - coingeckoPriceUsd) / coingeckoPriceUsd) * 10_000)
+            : 0;
+
+        // Immediately quote selling exact outAmount back to USDC
+        const c2 = new AbortController();
+        const t2 = setTimeout(() => c2.abort(), 4500);
+        const sellRes = await fetch(
+          `https://lite-api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
+            targetMint
+          )}&outputMint=${USDC_MINT}&amount=${buyQ.outAmount}&slippageBps=500`,
+          { headers: { Accept: "application/json" }, signal: c2.signal }
+        );
+        clearTimeout(t2);
+
+        if (!sellRes.ok) {
+          return {
+            probeUsd,
+            buyImpactPct: Math.round(buyImpactPct * 100) / 100,
+            sellImpactPct: 100,
+            roundTripCostBps: 10_000,
+            asymmetryPct: 100,
+            coingeckoVsJupiterBps,
+            honeypotFlag: true,
+            source: "jupiter-v6",
+            detail: "Sell route unavailable on Jupiter after Buy quote — potential one-way honeypot or illiquid exit.",
+          };
+        }
+
+        const sellQ = (await sellRes.json()) as { outAmount?: string; priceImpactPct?: string };
+        const usdcBack = sellQ.outAmount ? Number(sellQ.outAmount) / 1_000_000 : 0;
+        const sellImpactPct = Math.abs(parseFloat(sellQ.priceImpactPct || "0")) * 100;
+        const roundTripCostBps = Math.max(0, Math.round(((probeUsd - usdcBack) / probeUsd) * 10_000));
+        const asymmetryPct = Math.round(Math.max(0, sellImpactPct - buyImpactPct) * 100) / 100;
+        const honeypotFlag = usdcBack <= 0 || roundTripCostBps >= 1_500 || asymmetryPct >= 8;
+
+        return {
+          probeUsd,
+          buyImpactPct: Math.round(buyImpactPct * 100) / 100,
+          sellImpactPct: Math.round(sellImpactPct * 100) / 100,
+          roundTripCostBps,
+          asymmetryPct,
+          coingeckoVsJupiterBps,
+          honeypotFlag,
+          source: "jupiter-v6",
+          detail: honeypotFlag
+            ? `Severe round-trip loss (${roundTripCostBps} bps) or sell asymmetry (${asymmetryPct.toFixed(2)}%) detected on Jupiter V6.`
+            : `Symmetric Jupiter V6 exit verified: $${probeUsd} → $${usdcBack.toFixed(2)} (${roundTripCostBps} bps round-trip).`,
+        };
+      }
+    }
+  } catch {
+    // transparent reserve depth fallback below
+  }
+
+  const halfReserve = Math.max(reserveUsd / 2, 100);
+  const oneWayPct = (probeUsd / (halfReserve + probeUsd)) * 100;
+  const rtBps = Math.min(9_500, Math.round(oneWayPct * 2 * 100) + 50);
+  return {
+    probeUsd,
+    buyImpactPct: Math.round(oneWayPct * 100) / 100,
+    sellImpactPct: Math.round(oneWayPct * 100) / 100,
+    roundTripCostBps: rtBps,
+    asymmetryPct: 0,
+    coingeckoVsJupiterBps: 0,
+    honeypotFlag: false,
+    source: "amm-depth-model",
+    detail: `Estimated ${rtBps} bps round-trip cost via x·y=k reserve model (Jupiter public quote rate-limited).`,
+  };
 }

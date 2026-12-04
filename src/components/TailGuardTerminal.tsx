@@ -781,6 +781,57 @@ export function TailGuardTerminal() {
               {/* TAB 3: JUPITER SLIPPAGE & MULTI-POOL TABLE */}
               {activeTab === "slippage" && (
                 <div className="space-y-4">
+                  {/* Round-Trip Buy vs Sell Asymmetry & Honeypot/Sell-Tax Guard */}
+                  <div
+                    className={`rounded-2xl border p-4 ${
+                      analysis.roundTrip.honeypotFlag
+                        ? "border-[#FB7185]/70 bg-[#2C101A]"
+                        : "border-[#1B2842] bg-[#0C1220]"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-mono-num text-xs font-bold uppercase tracking-wider text-[#22D3EE]">
+                          Live Round-Trip Buy → Sell Asymmetry &amp; Honeypot Probe (${analysis.roundTrip.probeUsd} USDC)
+                        </div>
+                        <p className="mt-1 text-xs text-slate-300">{analysis.roundTrip.detail}</p>
+                      </div>
+                      <span
+                        className={`rounded-lg px-3 py-1 font-mono-num text-xs font-bold ${
+                          analysis.roundTrip.honeypotFlag
+                            ? "bg-[#FB7185] text-[#2A0610]"
+                            : "bg-[#0B2A20] text-[#14F195]"
+                        }`}
+                      >
+                        {analysis.roundTrip.honeypotFlag ? "EXIT TRAP / HIGH TAX" : "SYMMETRIC EXIT OK"}
+                      </span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 font-mono-num">
+                      <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                        <div className="text-[10px] uppercase text-slate-500">Round-Trip Cost</div>
+                        <div className="mt-0.5 text-sm font-bold text-white">{analysis.roundTrip.roundTripCostBps} bps</div>
+                      </div>
+                      <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                        <div className="text-[10px] uppercase text-slate-500">Buy / Sell Impact</div>
+                        <div className="mt-0.5 text-sm font-bold text-[#14F195]">
+                          {analysis.roundTrip.buyImpactPct.toFixed(2)}% / {analysis.roundTrip.sellImpactPct.toFixed(2)}%
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                        <div className="text-[10px] uppercase text-slate-500">Sell Asymmetry</div>
+                        <div className="mt-0.5 text-sm font-bold text-[#F5B73B]">
+                          +{analysis.roundTrip.asymmetryPct.toFixed(2)}%
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                        <div className="text-[10px] uppercase text-slate-500">CG vs Jupiter Lag</div>
+                        <div className="mt-0.5 text-sm font-bold text-[#22D3EE]">
+                          {analysis.roundTrip.coingeckoVsJupiterBps} bps
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4">
                     <h3 className="mb-3 font-mono-num text-xs font-bold uppercase tracking-wider text-slate-300">
                       Executable Solana Slippage Curve (USDC → {analysis.pool.baseSymbol})
@@ -863,7 +914,7 @@ export function TailGuardTerminal() {
               {/* TAB 4: HISTORICAL STRESS BACKTEST */}
               {activeTab === "backtest" && (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                     <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
                       <div className="font-mono-num text-[11px] uppercase text-slate-500">Unguarded Final</div>
                       <div className="mt-1 font-mono-num text-lg font-bold text-slate-300">
@@ -871,25 +922,87 @@ export function TailGuardTerminal() {
                       </div>
                     </div>
                     <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
-                      <div className="font-mono-num text-[11px] uppercase text-slate-500">TailGuard Final</div>
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">
+                        TailGuard ({analysis.backtest.roundTripFrictionBps} bps)
+                      </div>
                       <div className="mt-1 font-mono-num text-lg font-bold text-[#14F195]">
                         ${analysis.backtest.guardedFinalUsd.toLocaleString("en-US")}
                       </div>
                     </div>
                     <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
-                      <div className="font-mono-num text-[11px] uppercase text-slate-500">Unguarded Max DD</div>
-                      <div className="mt-1 font-mono-num text-lg font-bold text-[#FB7185]">
-                        -{analysis.backtest.unguardedMaxDrawdownPct.toFixed(1)}%
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">2× Friction Stress</div>
+                      <div className="mt-1 font-mono-num text-lg font-bold text-[#F5B73B]">
+                        ${analysis.backtest.twoXFrictionFinalUsd.toLocaleString("en-US")}
                       </div>
                     </div>
                     <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
-                      <div className="font-mono-num text-[11px] uppercase text-slate-500">TailGuard Max DD</div>
-                      <div className="mt-1 font-mono-num text-lg font-bold text-[#22D3EE]">
-                        -{analysis.backtest.guardedMaxDrawdownPct.toFixed(1)}%
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">Unguarded / Guarded DD</div>
+                      <div className="mt-1 font-mono-num text-sm font-bold">
+                        <span className="text-[#FB7185]">-{analysis.backtest.unguardedMaxDrawdownPct.toFixed(1)}%</span>
+                        <span className="mx-1 text-slate-500">/</span>
+                        <span className="text-[#22D3EE]">-{analysis.backtest.guardedMaxDrawdownPct.toFixed(1)}%</span>
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">Wilder ATR(14) · 2×Stop</div>
+                      <div className="mt-1 font-mono-num text-sm font-bold text-white">
+                        {analysis.volatility.atr14Pct.toFixed(2)}% · -{analysis.volatility.recommendedStopPct.toFixed(1)}%
                       </div>
                     </div>
                   </div>
+
                   <BacktestEquityChart backtest={analysis.backtest} />
+
+                  {/* 3-Fold Walk-Forward + 500-Path 6h Block Bootstrap */}
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4">
+                      <h3 className="mb-2.5 font-mono-num text-xs font-bold uppercase tracking-wider text-slate-300">
+                        3-Fold Chronological Walk-Forward (Anti-Overfitting)
+                      </h3>
+                      <div className="grid grid-cols-3 gap-2 font-mono-num text-xs">
+                        {analysis.backtest.walkForwardFolds.map((f) => (
+                          <div key={f.fold} className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                            <div className="text-[10px] uppercase text-slate-500">Fold {f.fold}</div>
+                            <div className="mt-1 font-bold text-[#14F195]">
+                              TG {f.guardedReturnPct >= 0 ? "+" : ""}
+                              {f.guardedReturnPct.toFixed(1)}%
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Hold {f.unguardedReturnPct >= 0 ? "+" : ""}
+                              {f.unguardedReturnPct.toFixed(1)}%
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-[#F5B73B]">{f.blockedHours}h blocked</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4">
+                      <h3 className="mb-2.5 font-mono-num text-xs font-bold uppercase tracking-wider text-slate-300">
+                        {analysis.backtest.bootstrap.paths}-Path Block Bootstrap ({analysis.backtest.bootstrap.blockHours}h Blocks)
+                      </h3>
+                      <div className="grid grid-cols-3 gap-2 font-mono-num text-xs">
+                        <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                          <div className="text-[10px] uppercase text-slate-500">Prob(Ret &gt; 0%)</div>
+                          <div className="mt-1 text-base font-bold text-[#14F195]">
+                            {analysis.backtest.bootstrap.probPositivePct.toFixed(1)}%
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                          <div className="text-[10px] uppercase text-slate-500">P05 / P50 / P95</div>
+                          <div className="mt-1 text-[11px] font-bold text-slate-200">
+                            {analysis.backtest.bootstrap.p05ReturnPct.toFixed(1)}% / {analysis.backtest.bootstrap.p50ReturnPct.toFixed(1)}% / {analysis.backtest.bootstrap.p95ReturnPct.toFixed(1)}%
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-2.5">
+                          <div className="text-[10px] uppercase text-slate-500">P95 Worst MaxDD</div>
+                          <div className="mt-1 text-base font-bold text-[#FB7185]">
+                            -{analysis.backtest.bootstrap.p95MaxDrawdownPct.toFixed(1)}%
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
 

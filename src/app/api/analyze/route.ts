@@ -10,7 +10,7 @@ import {
   evaluatePreTradeGuardrail,
   runGuardrailBacktest,
 } from "@/lib/quant";
-import { auditSolanaMint, fetchSlippageCurve } from "@/lib/solana";
+import { auditRoundTripExecution, auditSolanaMint, fetchSlippageCurve } from "@/lib/solana";
 import type { AnalysisResponse } from "@/lib/types";
 
 export async function GET(request: Request) {
@@ -52,12 +52,10 @@ export async function GET(request: Request) {
       auditSolanaMint(pool.baseTokenAddress),
     ]);
 
-    const slippageCurve = await fetchSlippageCurve(
-      pool.baseTokenAddress,
-      pool.priceUsd,
-      pool.reserveUsd,
-      solanaAudit.decimals
-    );
+    const [slippageCurve, roundTrip] = await Promise.all([
+      fetchSlippageCurve(pool.baseTokenAddress, pool.priceUsd, pool.reserveUsd, solanaAudit.decimals),
+      auditRoundTripExecution(pool.baseTokenAddress, pool.priceUsd, pool.reserveUsd, solanaAudit.decimals, 1000),
+    ]);
 
     const volatility = computeVolatilityMetrics(
       ohlcvRes.candles,
@@ -72,11 +70,17 @@ export async function GET(request: Request) {
       solanaAudit,
       volatility,
       slippageCurve,
+      roundTrip,
       tradeSizeUsd,
       maxSlippagePct,
     });
 
-    const backtest = runGuardrailBacktest(ohlcvRes.candles, 10_000, 4.5);
+    const backtest = runGuardrailBacktest(
+      ohlcvRes.candles,
+      10_000,
+      4.5,
+      Math.max(10, Math.min(600, roundTrip.roundTripCostBps))
+    );
 
     const alternativePools = altPoolsRes.pools
       .filter((p) => p.poolAddress !== pool.poolAddress)
@@ -90,6 +94,7 @@ export async function GET(request: Request) {
       candles: ohlcvRes.candles,
       solanaAudit,
       slippageCurve,
+      roundTrip,
       volatility,
       guardrail,
       backtest,

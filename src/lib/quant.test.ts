@@ -126,9 +126,68 @@ describe("TailGuard quantitative math engine", () => {
       volume: 1000,
     }));
 
-    const bt = runGuardrailBacktest(candles, 10_000, 3.0);
+    const bt = runGuardrailBacktest(candles, 10_000, 3.0, 50);
     expect(bt.points.length).toBe(prices.length);
     expect(bt.blockedHoursCount).toBeGreaterThan(0);
     expect(bt.guardedMaxDrawdownPct).toBeLessThanOrEqual(bt.unguardedMaxDrawdownPct);
+    expect(bt.walkForwardFolds.length).toBe(3);
+    expect(bt.bootstrap.paths).toBe(500);
+    expect(bt.bootstrap.blockHours).toBe(6);
+    expect(bt.twoXFrictionFinalUsd).toBeLessThanOrEqual(bt.guardedFinalUsd);
+  });
+
+  it("blocks honeypot / asymmetric sell-tax tokens via roundTrip guardrail", () => {
+    const pool: PoolCandidate = {
+      id: "solana_hp",
+      poolAddress: "PoolHP",
+      name: "TRAP / SOL",
+      dex: "Raydium",
+      baseTokenAddress: "MintHP",
+      baseSymbol: "TRAP",
+      quoteTokenAddress: "So11111111111111111111111111111111111111112",
+      quoteSymbol: "SOL",
+      priceUsd: 0.5,
+      reserveUsd: 500_000,
+      volume24hUsd: 250_000,
+      priceChange24hPct: 12,
+      fdvUsd: 5_000_000,
+      buys24h: 150,
+      sells24h: 5,
+      poolCreatedAt: null,
+    };
+    const cleanAudit: SolanaMintAudit = {
+      mintAddress: "MintHP",
+      tokenProgram: "SPL Token",
+      decimals: 6,
+      supplyUi: 10_000_000,
+      mintAuthority: null,
+      freezeAuthority: null,
+      dangerousExtensions: [],
+      top10HolderPct: 18,
+      largestAccountsCount: 10,
+      rpcLatencyMs: 50,
+      warnings: [],
+    };
+    const ev = evaluatePreTradeGuardrail({
+      pool,
+      solanaAudit: cleanAudit,
+      volatility: computeVolatilityMetrics([], 500_000, 250_000, 150, 5),
+      slippageCurve: [{ tradeSizeUsd: 1000, priceImpactPct: 0.3, estimatedOutputTokens: 1994, routeSource: "jupiter-v6", routeLabel: "Raydium" }],
+      roundTrip: {
+        probeUsd: 1000,
+        buyImpactPct: 0.3,
+        sellImpactPct: 45.0,
+        roundTripCostBps: 4530,
+        asymmetryPct: 44.7,
+        coingeckoVsJupiterBps: 12,
+        honeypotFlag: true,
+        source: "jupiter-v6",
+        detail: "Severe round-trip loss (4530 bps) or sell asymmetry (44.70%) detected on Jupiter V6.",
+      },
+      tradeSizeUsd: 1000,
+      maxSlippagePct: 1.5,
+    });
+    expect(ev.verdict).toBe("BLOCK");
+    expect(ev.checks.find((c) => c.id === "execution-slippage")?.status).toBe("BLOCK");
   });
 });

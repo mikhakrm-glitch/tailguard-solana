@@ -48,11 +48,25 @@ export interface SlippagePoint {
   routeLabel: string;
 }
 
+export interface RoundTripAudit {
+  probeUsd: number;
+  buyImpactPct: number;
+  sellImpactPct: number;
+  roundTripCostBps: number;
+  asymmetryPct: number;
+  coingeckoVsJupiterBps: number;
+  honeypotFlag: boolean;
+  source: "jupiter-v6" | "amm-depth-model";
+  detail: string;
+}
+
 export interface VolatilityMetrics {
   candleCount: number;
   hourlyVolPct: number;
   dailyVolPct: number;
   annualizedVolPct: number;
+  atr14Pct: number;
+  recommendedStopPct: number;
   var95DailyPct: number;
   var99DailyPct: number;
   cvar95DailyPct: number;
@@ -111,13 +125,35 @@ export interface BacktestPoint {
   blocked: boolean;
 }
 
+export interface WalkForwardFold {
+  fold: number;
+  unguardedReturnPct: number;
+  guardedReturnPct: number;
+  blockedHours: number;
+}
+
+export interface BlockBootstrapSummary {
+  paths: number;
+  blockHours: number;
+  probPositivePct: number;
+  p05ReturnPct: number;
+  p50ReturnPct: number;
+  p95ReturnPct: number;
+  p95MaxDrawdownPct: number;
+}
+
 export interface BacktestSummary {
   initialCapitalUsd: number;
+  roundTripFrictionBps: number;
   unguardedFinalUsd: number;
   guardedFinalUsd: number;
+  twoXFrictionFinalUsd: number;
   unguardedMaxDrawdownPct: number;
   guardedMaxDrawdownPct: number;
   blockedHoursCount: number;
+  dailyKillSwitchTriggers: number;
+  walkForwardFolds: WalkForwardFold[];
+  bootstrap: BlockBootstrapSummary;
   points: BacktestPoint[];
 }
 
@@ -129,6 +165,7 @@ export interface AnalysisResponse {
   candles: OhlcvCandle[];
   solanaAudit: SolanaMintAudit;
   slippageCurve: SlippagePoint[];
+  roundTrip: RoundTripAudit;
   volatility: VolatilityMetrics;
   guardrail: GuardrailEvaluation;
   backtest: BacktestSummary;
