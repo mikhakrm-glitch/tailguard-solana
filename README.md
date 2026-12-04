@@ -38,7 +38,8 @@ TailGuard's server-side client ([`src/lib/coingecko.ts`](src/lib/coingecko.ts)) 
 
 - **`GET /networks/solana/trending_pools`** — Populates the live Solana long-tail pool screener with TVL, 24h volume, 24h price change, and buy/sell counts.
 - **`GET /search/pools?query=...&network=solana`** & **`GET /networks/solana/tokens/{mint}/pools`** — Supports searching by token symbol, pool name, or Solana SPL mint address and reveals multi-pool liquidity fragmentation across DEXs.
-- **`GET /networks/solana/pools/{pool}/ohlcv/hour?aggregate=1&limit=120`** — Streams up to 5 days of hourly OHLCV candles powering realized log-return volatility (`σ_ann`), 95%/99% historical VaR, Expected Shortfall (CVaR), max drawdown, CLMM out-of-range probabilities, and the zero-lookahead stress backtest.
+- **`GET /networks/solana/tokens/{mint}/info`** — Enriches on-chain audits with total holder count (`825K+` on JUP), Top-10 holder concentration %, and security flags so high-holder DAO tokens never degrade to `N/A` when public Solana RPCs throttle `getTokenLargestAccounts`.
+- **`GET /networks/solana/pools/{pool}/ohlcv/hour?aggregate=1&limit=120`** — Streams up to 5 days of hourly OHLCV candles powering realized log-return volatility (`σ_ann`), 95%/99% historical VaR, Expected Shortfall (CVaR), causal Wilder ATR(14), CLMM out-of-range probabilities, and the zero-lookahead stress backtest.
 
 ---
 
