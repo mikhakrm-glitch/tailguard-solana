@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --tg-bg: #070a12;
+  --tg-panel: #0c1220;
+  --tg-panel-alt: #10182b;
+  --tg-border: #1b2842;
+  --tg-mint: #14f195;
+  --tg-cyan: #22d3ee;
+  --tg-amber: #f5b73b;
+  --tg-rose: #fb7185;
+  --scrollbar-thumb: #2b3c5e;
+  --scrollbar-track: #0a0f1c;
+  accent-color: var(--tg-mint);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+body {
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+  background-color: var(--tg-bg);
+  background-image:
+    radial-gradient(circle at 14% 8%, rgba(20, 241, 149, 0.08), transparent 38%),
+    radial-gradient(circle at 86% 14%, rgba(34, 211, 238, 0.08), transparent 40%),
+    radial-gradient(#1b2842 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 28px 28px;
+}
+
+.font-mono-num {
+  font-family: Consolas, "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.table-wrapper thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+@supports not (scrollbar-color: auto) {
+  .table-wrapper::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .table-wrapper::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 4px;
+  }
+  .table-wrapper::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}

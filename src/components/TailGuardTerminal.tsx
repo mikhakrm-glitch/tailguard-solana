@@ -1,0 +1,774 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Layers,
+  RefreshCw,
+  Search,
+  Shield,
+  ShieldAlert,
+  Sliders,
+} from "lucide-react";
+import { simulateClmmPosition } from "@/lib/quant";
+import type { AnalysisResponse, PoolCandidate } from "@/lib/types";
+import { BacktestEquityChart, ClmmPayoffChart, OhlcvVolatilityChart } from "./QuantCharts";
+import { WalletGuardrailCommit } from "./WalletGuardrailCommit";
+
+const QUICK_MINTS = [
+  { label: "JUP", mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN" },
+  { label: "BONK", mint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263" },
+  { label: "WIF", mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm" },
+  { label: "FARTCOIN", mint: "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump" },
+  { label: "PYTH", mint: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3" },
+  { label: "RAY", mint: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R" },
+];
+
+function fmtUsd(v: number): string {
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+  return `$${v.toFixed(2)}`;
+}
+
+function fmtPrice(p: number): string {
+  if (p >= 100) return `$${p.toFixed(2)}`;
+  if (p >= 1) return `$${p.toFixed(4)}`;
+  if (p >= 0.001) return `$${p.toFixed(6)}`;
+  return `$${p.toPrecision(4)}`;
+}
+
+export function TailGuardTerminal() {
+  const [pools, setPools] = useState<PoolCandidate[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  const [loadingPools, setLoadingPools] = useState(true);
+  const [loadingAnalysis, setLoadingAnalysis] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Interactive Risk & LP Controls
+  const [tradeSizeUsd, setTradeSizeUsd] = useState(2500);
+  const [maxSlippagePct, setMaxSlippagePct] = useState(1.5);
+  const [activeTab, setActiveTab] = useState<"audit" | "clmm" | "slippage" | "backtest">("audit");
+
+  // CLMM Interactive Sliders
+  const [lpDepositUsd, setLpDepositUsd] = useState(5000);
+  const [lpLowerPct, setLpLowerPct] = useState(-20);
+  const [lpUpperPct, setLpUpperPct] = useState(25);
+  const [lpHorizonDays, setLpHorizonDays] = useState(7);
+  const [lpFeeTierBps, setLpFeeTierBps] = useState(25);
+
+  const runAnalysis = useCallback(
+    async (opts: { pool?: string; mint?: string; size?: number; slip?: number } = {}) => {
+      setLoadingAnalysis(true);
+      setErrorMsg(null);
+      try {
+        const qs = new URLSearchParams();
+        if (opts.pool) qs.set("pool", opts.pool);
+        if (opts.mint) qs.set("mint", opts.mint);
+        qs.set("tradeSizeUsd", String(opts.size ?? tradeSizeUsd));
+        qs.set("maxSlippagePct", String(opts.slip ?? maxSlippagePct));
+        const res = await fetch(`/api/analyze?${qs.toString()}`);
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || "Failed to analyze pool");
+        setAnalysis(json as AnalysisResponse);
+      } catch (e) {
+        setErrorMsg(e instanceof Error ? e.message : "Unexpected analysis error");
+      } finally {
+        setLoadingAnalysis(false);
+      }
+    },
+    [tradeSizeUsd, maxSlippagePct]
+  );
+
+  const loadPools = useCallback(async (q = "") => {
+    setLoadingPools(true);
+    try {
+      const url = q ? `/api/pools?q=${encodeURIComponent(q)}` : "/api/pools";
+      const res = await fetch(url);
+      const json = await res.json();
+      if (res.ok && Array.isArray(json.pools)) {
+        setPools(json.pools);
+        return json.pools as PoolCandidate[];
+      }
+    } catch {
+      // handled gracefully
+    } finally {
+      setLoadingPools(false);
+    }
+    return [];
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      await loadPools();
+      await runAnalysis({ mint: QUICK_MINTS[0].mint });
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const clmmSim = useMemo(() => {
+    if (!analysis) return null;
+    return simulateClmmPosition({
+      currentPriceUsd: analysis.pool.priceUsd,
+      lowerPct: lpLowerPct,
+      upperPct: lpUpperPct,
+      depositUsd: lpDepositUsd,
+      horizonDays: lpHorizonDays,
+      feeTierBps: lpFeeTierBps,
+      reserveUsd: analysis.pool.reserveUsd,
+      volume24hUsd: analysis.pool.volume24hUsd,
+      annualizedVolPct: Math.max(15, analysis.volatility.annualizedVolPct),
+    });
+  }, [analysis, lpLowerPct, lpUpperPct, lpDepositUsd, lpHorizonDays, lpFeeTierBps]);
+
+  async function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) return;
+    const found = await loadPools(q);
+    if (found.length > 0) {
+      await runAnalysis({ pool: found[0].poolAddress });
+    } else if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q)) {
+      await runAnalysis({ mint: q });
+    } else {
+      setErrorMsg(`No Solana pools found matching "${q}".`);
+    }
+  }
+
+  const verdictStyle =
+    analysis?.guardrail.verdict === "PASS"
+      ? "border-[#14F195]/60 bg-[#0A251D] text-[#14F195]"
+      : analysis?.guardrail.verdict === "CAUTION"
+        ? "border-[#F5B73B]/60 bg-[#271C09] text-[#FCD34D]"
+        : "border-[#FB7185]/60 bg-[#2C101A] text-[#FDA4AF]";
+
+  return (
+    <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+      {/* Top Bar */}
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[#1B2842] pb-5">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#14F195]/50 bg-[#0B251D]">
+              <Shield className="h-5 w-5 text-[#14F195]" />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold tracking-tight text-white sm:text-2xl">
+                TailGuard <span className="text-[#14F195]">Terminal</span>
+              </h1>
+              <p className="text-xs text-slate-400">
+                Solana Long-Tail Pre-Trade Risk, CLMM LP Range &amp; Circuit-Breaker Guardrail
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="rounded-full border border-[#22D3EE]/40 bg-[#0D2133] px-3 py-1 font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+            {analysis?.dataSourceMode === "coingecko-pro"
+              ? "CoinGecko Analyst API"
+              : "CoinGecko Onchain API"}
+          </span>
+          <a
+            href="https://www.coingecko.com/en/api"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#14F195]/40 bg-[#0B221A] px-3 py-1 text-xs font-semibold text-[#86EFAC] transition hover:border-[#14F195]"
+          >
+            Powered by CoinGecko API
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      </header>
+
+      {/* Search + Quick Solana Presets + Risk Controls */}
+      <section className="mb-6 grid gap-4 lg:grid-cols-12">
+        <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4 lg:col-span-7">
+          <form onSubmit={handleSearchSubmit} className="flex flex-wrap gap-2">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search Solana token symbol, pool, or paste SPL Mint address..."
+                aria-label="Search Solana token or paste mint address"
+                className="w-full rounded-xl border border-[#233354] bg-[#080D18] py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-[#22D3EE] focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#22D3EE] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#061824] transition hover:bg-[#67E8F9]"
+            >
+              Audit Pool
+            </button>
+          </form>
+
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 font-mono-num text-[11px] uppercase text-slate-500">Quick Audit:</span>
+            <button
+              type="button"
+              onClick={() => void loadPools("")}
+              className="rounded-lg border border-[#243658] bg-[#10182B] px-2.5 py-1 font-mono-num text-xs text-[#7DD3FC] hover:border-[#22D3EE]"
+            >
+              Trending Pools
+            </button>
+            {QUICK_MINTS.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => void runAnalysis({ mint: item.mint })}
+                className="rounded-lg border border-[#1E2D4A] bg-[#090E1A] px-2.5 py-1 font-mono-num text-xs text-slate-300 transition hover:border-[#14F195] hover:text-[#14F195]"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Order Size & Max Slippage Circuit-Breaker Controls */}
+        <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4 lg:col-span-5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 font-mono-num text-xs uppercase tracking-wider text-slate-400">
+              <Sliders className="h-3.5 w-3.5 text-[#14F195]" />
+              Pre-Trade Guardrail Parameters
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                analysis &&
+                void runAnalysis({
+                  pool: analysis.pool.poolAddress,
+                  size: tradeSizeUsd,
+                  slip: maxSlippagePct,
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-[#14F195]/40 bg-[#0B241C] px-2.5 py-1 font-mono-num text-[11px] font-semibold text-[#14F195] hover:bg-[#10352A]"
+            >
+              <RefreshCw className="h-3 w-3" /> Recalculate
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <label className="block">
+              <span className="flex justify-between text-xs text-slate-300">
+                <span>Order Clip (USD)</span>
+                <strong className="font-mono-num text-[#14F195]">${tradeSizeUsd.toLocaleString("en-US")}</strong>
+              </span>
+              <input
+                type="range"
+                min={100}
+                max={50000}
+                step={100}
+                value={tradeSizeUsd}
+                onChange={(e) => setTradeSizeUsd(Number(e.target.value))}
+                className="mt-2 w-full cursor-pointer"
+              />
+            </label>
+
+            <label className="block">
+              <span className="flex justify-between text-xs text-slate-300">
+                <span>Max Slippage Ceiling</span>
+                <strong className="font-mono-num text-[#22D3EE]">{maxSlippagePct.toFixed(2)}%</strong>
+              </span>
+              <input
+                type="range"
+                min={0.25}
+                max={5}
+                step={0.25}
+                value={maxSlippagePct}
+                onChange={(e) => setMaxSlippagePct(Number(e.target.value))}
+                className="mt-2 w-full cursor-pointer"
+              />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      {errorMsg && (
+        <div className="mb-5 rounded-xl border border-[#FB7185]/60 bg-[#2C101A] px-4 py-3 text-sm text-[#FDA4AF]">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Main Split Grid: Left Pool Screener (3 cols) + Right Quant Terminal (9 cols) */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Left Sidebar: Live Solana Long-Tail Screener */}
+        <aside className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4 lg:col-span-3">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-mono-num text-xs font-bold uppercase tracking-wider text-slate-300">
+              Live Solana Pools
+            </h2>
+            <span className="font-mono-num text-[11px] text-slate-500">
+              {loadingPools ? "Loading..." : `${pools.length} live`}
+            </span>
+          </div>
+
+          <div className="max-h-[680px] space-y-2 overflow-y-auto pr-1">
+            {pools.map((p) => {
+              const selected = analysis?.pool.poolAddress === p.poolAddress;
+              return (
+                <button
+                  key={p.poolAddress}
+                  type="button"
+                  onClick={() => void runAnalysis({ pool: p.poolAddress })}
+                  className={`w-full rounded-xl border p-3 text-left transition ${
+                    selected
+                      ? "border-[#14F195] bg-[#0E221D]"
+                      : "border-[#19253E] bg-[#080D18] hover:border-[#2B4068]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-bold text-white">{p.name}</span>
+                    <span
+                      className={`font-mono-num text-xs font-semibold ${
+                        p.priceChange24hPct >= 0 ? "text-[#14F195]" : "text-[#FB7185]"
+                      }`}
+                    >
+                      {p.priceChange24hPct >= 0 ? "+" : ""}
+                      {p.priceChange24hPct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between font-mono-num text-[11px] text-slate-400">
+                    <span>{p.dex}</span>
+                    <span>TVL {fmtUsd(p.reserveUsd)}</span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between font-mono-num text-[11px] text-slate-500">
+                    <span>{fmtPrice(p.priceUsd)}</span>
+                    <span>24h {fmtUsd(p.volume24hUsd)}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* Right Main Quant Terminal */}
+        <main className="space-y-5 lg:col-span-9">
+          {loadingAnalysis || !analysis ? (
+            <div className="flex h-96 flex-col items-center justify-center rounded-2xl border border-[#1B2842] bg-[#0C1220] text-slate-400">
+              <Activity className="mb-3 h-7 w-7 animate-pulse text-[#14F195]" />
+              <p className="font-mono-num text-sm">
+                Auditing CoinGecko OHLCV + Solana RPC Mint/Whales + Jupiter Quotes...
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Hero Guardrail Verdict Banner */}
+              <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-2xl font-extrabold text-white">{analysis.pool.name}</h2>
+                      <span className="rounded-lg border border-[#253759] bg-[#10182B] px-2.5 py-0.5 font-mono-num text-xs text-[#7DD3FC]">
+                        {analysis.pool.dex}
+                      </span>
+                      <span className="rounded-lg border border-[#253759] bg-[#10182B] px-2.5 py-0.5 font-mono-num text-xs text-slate-300">
+                        {analysis.solanaAudit.tokenProgram}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-mono-num text-xs text-slate-400">
+                      Mint: {analysis.solanaAudit.mintAddress} · RPC {analysis.solanaAudit.rpcLatencyMs}ms
+                    </p>
+                  </div>
+
+                  <div className={`flex items-center gap-3 rounded-2xl border px-4 py-2.5 ${verdictStyle}`}>
+                    {analysis.guardrail.verdict === "PASS" ? (
+                      <CheckCircle2 className="h-6 w-6" />
+                    ) : analysis.guardrail.verdict === "CAUTION" ? (
+                      <AlertTriangle className="h-6 w-6" />
+                    ) : (
+                      <ShieldAlert className="h-6 w-6" />
+                    )}
+                    <div>
+                      <div className="font-mono-num text-[11px] uppercase tracking-wider opacity-80">
+                        Pre-Trade Verdict
+                      </div>
+                      <div className="font-mono-num text-xl font-black">
+                        {analysis.guardrail.verdict} · {analysis.guardrail.totalScore}/100
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Top 5 Quantitative KPIs */}
+                <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-3">
+                    <div className="font-mono-num text-[11px] uppercase text-slate-500">Spot Price</div>
+                    <div className="mt-1 font-mono-num text-lg font-bold text-white">
+                      {fmtPrice(analysis.pool.priceUsd)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-3">
+                    <div className="font-mono-num text-[11px] uppercase text-slate-500">Safe Max Clip</div>
+                    <div className="mt-1 font-mono-num text-lg font-bold text-[#14F195]">
+                      {fmtUsd(analysis.guardrail.safeMaxClipUsd)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-3">
+                    <div className="font-mono-num text-[11px] uppercase text-slate-500">95% Daily VaR</div>
+                    <div className="mt-1 font-mono-num text-lg font-bold text-[#F5B73B]">
+                      -{analysis.volatility.var95DailyPct.toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-3">
+                    <div className="font-mono-num text-[11px] uppercase text-slate-500">Ann. Volatility</div>
+                    <div className="mt-1 font-mono-num text-lg font-bold text-[#22D3EE]">
+                      {analysis.volatility.annualizedVolPct.toFixed(0)}%
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#18253E] bg-[#080D18] p-3">
+                    <div className="font-mono-num text-[11px] uppercase text-slate-500">Top-10 Holders</div>
+                    <div className="mt-1 font-mono-num text-lg font-bold text-slate-200">
+                      {analysis.solanaAudit.top10HolderPct !== null
+                        ? `${analysis.solanaAudit.top10HolderPct.toFixed(1)}%`
+                        : "N/A"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Navigation Tabs */}
+              <div className="flex flex-wrap gap-2" role="tablist" aria-label="Quant Terminal Sections">
+                {(
+                  [
+                    ["audit", "1. Pre-Trade Risk & OHLCV"],
+                    ["clmm", "2. CLMM LP Range & IL Planner"],
+                    ["slippage", "3. Jupiter Slippage & Pools"],
+                    ["backtest", "4. Stress Backtest"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === id}
+                    onClick={() => setActiveTab(id)}
+                    className={`rounded-xl border px-4 py-2 font-mono-num text-xs font-bold transition ${
+                      activeTab === id
+                        ? "border-[#14F195] bg-[#0D251E] text-[#14F195]"
+                        : "border-[#1B2842] bg-[#0C1220] text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* TAB 1: PRE-TRADE AUDIT + OHLCV */}
+              {activeTab === "audit" && (
+                <div className="space-y-4">
+                  <OhlcvVolatilityChart
+                    candles={analysis.candles}
+                    dailyVolPct={analysis.volatility.dailyVolPct}
+                  />
+
+                  <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4">
+                    <h3 className="mb-3 font-mono-num text-xs font-bold uppercase tracking-wider text-slate-300">
+                      Deterministic 5-Factor Circuit-Breaker Breakdown (100 Points)
+                    </h3>
+                    <div className="space-y-2.5">
+                      {analysis.guardrail.checks.map((chk) => (
+                        <div
+                          key={chk.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#18253E] bg-[#080D18] p-3"
+                        >
+                          <div className="max-w-2xl">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono-num text-[10px] uppercase text-slate-500">
+                                {chk.category}
+                              </span>
+                              <span className="text-sm font-bold text-white">{chk.label}</span>
+                            </div>
+                            <p className="mt-0.5 text-xs text-slate-400">{chk.detail}</p>
+                          </div>
+                          <div className="flex items-center gap-2.5 font-mono-num text-xs">
+                            <span className="text-slate-300">
+                              {chk.score}/{chk.maxScore}
+                            </span>
+                            <span
+                              className={`rounded-lg px-2.5 py-1 font-bold ${
+                                chk.status === "PASS"
+                                  ? "bg-[#0B2A20] text-[#14F195]"
+                                  : chk.status === "CAUTION"
+                                    ? "bg-[#2C2009] text-[#FCD34D]"
+                                    : "bg-[#31111C] text-[#FDA4AF]"
+                              }`}
+                            >
+                              {chk.status}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: CLMM LP RANGE & IL PLANNER */}
+              {activeTab === "clmm" && clmmSim && (
+                <div className="space-y-4">
+                  <div className="grid gap-4 rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="block">
+                      <span className="flex justify-between text-xs text-slate-300">
+                        <span>LP Deposit</span>
+                        <strong className="font-mono-num text-[#14F195]">${lpDepositUsd.toLocaleString("en-US")}</strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={500}
+                        max={100000}
+                        step={500}
+                        value={lpDepositUsd}
+                        onChange={(e) => setLpDepositUsd(Number(e.target.value))}
+                        className="mt-2 w-full"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="flex justify-between text-xs text-slate-300">
+                        <span>Lower Bound</span>
+                        <strong className="font-mono-num text-[#FB7185]">{lpLowerPct}%</strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={-75}
+                        max={-5}
+                        step={5}
+                        value={lpLowerPct}
+                        onChange={(e) => setLpLowerPct(Number(e.target.value))}
+                        className="mt-2 w-full"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="flex justify-between text-xs text-slate-300">
+                        <span>Upper Bound</span>
+                        <strong className="font-mono-num text-[#14F195]">+{lpUpperPct}%</strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={5}
+                        max={150}
+                        step={5}
+                        value={lpUpperPct}
+                        onChange={(e) => setLpUpperPct(Number(e.target.value))}
+                        className="mt-2 w-full"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="flex justify-between text-xs text-slate-300">
+                        <span>Horizon / Fee Tier</span>
+                        <strong className="font-mono-num text-[#22D3EE]">
+                          {lpHorizonDays}d · {(lpFeeTierBps / 100).toFixed(2)}%
+                        </strong>
+                      </span>
+                      <div className="mt-2 flex gap-1.5">
+                        {[1, 7, 30].map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => setLpHorizonDays(d)}
+                            className={`flex-1 rounded-lg border py-1 font-mono-num text-xs ${
+                              lpHorizonDays === d
+                                ? "border-[#22D3EE] bg-[#0D2536] text-[#7DD3FC]"
+                                : "border-[#1E2D4A] bg-[#080D18] text-slate-400"
+                            }`}
+                          >
+                            {d}d
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setLpFeeTierBps((b) => (b === 25 ? 100 : 25))}
+                          className="rounded-lg border border-[#1E2D4A] bg-[#080D18] px-2 py-1 font-mono-num text-xs text-[#F5B73B]"
+                        >
+                          {(lpFeeTierBps / 100).toFixed(2)}%
+                        </button>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">Capital Efficiency</div>
+                      <div className="mt-1 font-mono-num text-xl font-bold text-[#14F195]">
+                        {clmmSim.capitalEfficiencyMultiplier}x
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">Est. Fee APR</div>
+                      <div className="mt-1 font-mono-num text-xl font-bold text-[#22D3EE]">
+                        {clmmSim.estimatedDailyFeeAprPct.toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">
+                        Out-of-Range Prob ({lpHorizonDays}d)
+                      </div>
+                      <div className="mt-1 font-mono-num text-xl font-bold text-[#F5B73B]">
+                        {clmmSim.outOfRangeProbPct.toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">±1σ Volatility Range</div>
+                      <div className="mt-1 font-mono-num text-xs font-bold text-slate-200">
+                        {fmtPrice(clmmSim.recommended1Sigma.lower)} – {fmtPrice(clmmSim.recommended1Sigma.upper)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <ClmmPayoffChart sim={clmmSim} />
+                </div>
+              )}
+
+              {/* TAB 3: JUPITER SLIPPAGE & MULTI-POOL TABLE */}
+              {activeTab === "slippage" && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4">
+                    <h3 className="mb-3 font-mono-num text-xs font-bold uppercase tracking-wider text-slate-300">
+                      Executable Solana Slippage Curve (USDC → {analysis.pool.baseSymbol})
+                    </h3>
+                    <div tabIndex={0} role="region" aria-label="Solana executable slippage curve table" className="table-wrapper">
+                      <table className="w-full border-collapse text-left text-sm">
+                        <thead>
+                          <tr className="border-b border-[#1E2E4A] bg-[#0A101D] font-mono-num text-xs uppercase text-slate-400">
+                            <th scope="col" className="px-3 py-2.5">Clip Size (USD)</th>
+                            <th scope="col" className="px-3 py-2.5">Price Impact</th>
+                            <th scope="col" className="px-3 py-2.5">Est. Output</th>
+                            <th scope="col" className="px-3 py-2.5">Routing Engine</th>
+                            <th scope="col" className="px-3 py-2.5">Guardrail Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#152036] font-mono-num text-xs">
+                          {analysis.slippageCurve.map((pt) => {
+                            const ok = pt.priceImpactPct <= maxSlippagePct;
+                            return (
+                              <tr key={pt.tradeSizeUsd} className="hover:bg-[#10192D]">
+                                <th scope="row" className="px-3 py-2.5 font-bold text-white">
+                                  ${pt.tradeSizeUsd.toLocaleString("en-US")}
+                                </th>
+                                <td className={`px-3 py-2.5 font-bold ${ok ? "text-[#14F195]" : "text-[#FB7185]"}`}>
+                                  {pt.priceImpactPct.toFixed(2)}%
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-300">
+                                  {pt.estimatedOutputTokens.toLocaleString("en-US", { maximumFractionDigits: 2 })}{" "}
+                                  {analysis.pool.baseSymbol}
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-400">
+                                  {pt.routeLabel} ({pt.routeSource})
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <span
+                                    className={`rounded-md px-2 py-0.5 font-bold ${
+                                      ok ? "bg-[#0B2A20] text-[#14F195]" : "bg-[#31111C] text-[#FDA4AF]"
+                                    }`}
+                                  >
+                                    {ok ? "WITHIN LIMIT" : "BREACHES LIMIT"}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {analysis.alternativePools.length > 0 && (
+                    <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4">
+                      <h3 className="mb-3 inline-flex items-center gap-2 font-mono-num text-xs font-bold uppercase tracking-wider text-slate-300">
+                        <Layers className="h-4 w-4 text-[#22D3EE]" />
+                        Multi-Pool Fragmentation for {analysis.pool.baseSymbol} (CoinGecko Onchain)
+                      </h3>
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {analysis.alternativePools.map((alt) => (
+                          <button
+                            key={alt.poolAddress}
+                            type="button"
+                            onClick={() => void runAnalysis({ pool: alt.poolAddress })}
+                            className="rounded-xl border border-[#1A2842] bg-[#080D18] p-3 text-left transition hover:border-[#22D3EE]"
+                          >
+                            <div className="text-sm font-bold text-white">{alt.name}</div>
+                            <div className="mt-1 font-mono-num text-xs text-slate-400">
+                              {alt.dex} · TVL {fmtUsd(alt.reserveUsd)}
+                            </div>
+                            <div className="mt-0.5 font-mono-num text-xs text-[#22D3EE]">
+                              24h Vol {fmtUsd(alt.volume24hUsd)}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 4: HISTORICAL STRESS BACKTEST */}
+              {activeTab === "backtest" && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">Unguarded Final</div>
+                      <div className="mt-1 font-mono-num text-lg font-bold text-slate-300">
+                        ${analysis.backtest.unguardedFinalUsd.toLocaleString("en-US")}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">TailGuard Final</div>
+                      <div className="mt-1 font-mono-num text-lg font-bold text-[#14F195]">
+                        ${analysis.backtest.guardedFinalUsd.toLocaleString("en-US")}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">Unguarded Max DD</div>
+                      <div className="mt-1 font-mono-num text-lg font-bold text-[#FB7185]">
+                        -{analysis.backtest.unguardedMaxDrawdownPct.toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-[#18253E] bg-[#0C1220] p-3">
+                      <div className="font-mono-num text-[11px] uppercase text-slate-500">TailGuard Max DD</div>
+                      <div className="mt-1 font-mono-num text-lg font-bold text-[#22D3EE]">
+                        -{analysis.backtest.guardedMaxDrawdownPct.toFixed(1)}%
+                      </div>
+                    </div>
+                  </div>
+                  <BacktestEquityChart backtest={analysis.backtest} />
+                </div>
+              )}
+
+              {/* Solana Devnet On-Chain Guardrail Receipt */}
+              <WalletGuardrailCommit
+                mintAddress={analysis.solanaAudit.mintAddress}
+                symbol={analysis.pool.baseSymbol}
+                score={analysis.guardrail.totalScore}
+                verdict={analysis.guardrail.verdict}
+                safeMaxClipUsd={analysis.guardrail.safeMaxClipUsd}
+              />
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Footer with Mandatory CoinGecko Attribution */}
+      <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-[#1B2842] pt-5 text-xs text-slate-500">
+        <div>
+          TailGuard — Built for the Solana Long Tail Hackathon (Trading &amp; Financial Markets Track). Paper &amp; analytical tooling only; not financial advice.
+        </div>
+        <div className="flex items-center gap-3 font-mono-num">
+          <a
+            href="https://www.coingecko.com/en/api"
+            target="_blank"
+            rel="noreferrer"
+            className="text-[#86EFAC] hover:underline"
+          >
+            Market &amp; Onchain Pool Data by CoinGecko API
+          </a>
+          <span>·</span>
+          <span>On-Chain Audits via Solana Mainnet RPC &amp; Jupiter V6</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
