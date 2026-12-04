@@ -1,0 +1,65 @@
+{
+  "schema": "webmcp/1.0",
+  "application": "TailGuard Terminal",
+  "description": "Solana Long-Tail Pre-Trade Risk, CLMM LP Range & Execution Guardrail Terminal powered by CoinGecko Onchain API, Solana RPC & Jupiter V6.",
+  "apis": {
+    "imperative": ["document.modelContext.registerTool", "navigator.modelContext.registerTool"],
+    "declarative": ["form[toolname='audit_solana_token']"]
+  },
+  "tools": [
+    {
+      "name": "search_solana_pools",
+      "description": "Search live Solana DEX pools on CoinGecko Onchain API by token symbol, name, or SPL mint address.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Token symbol (e.g. JUP, BONK, WIF) or Solana SPL mint address." }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "audit_solana_pool",
+      "description": "Run a full 5-factor pre-trade guardrail audit (CoinGecko OHLCV volatility/VaR + Solana RPC Mint/Freeze/Token-2022 + Top-10 holders + Jupiter V6 slippage).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mint": { "type": "string", "description": "Solana SPL token mint address." },
+          "poolAddress": { "type": "string", "description": "Optional specific Solana DEX pool address." },
+          "tradeSizeUsd": { "type": "number", "description": "Intended order size in USD (default 2500)." },
+          "maxSlippagePct": { "type": "number", "description": "Maximum allowed slippage percentage (default 1.5)." }
+        }
+      }
+    },
+    {
+      "name": "simulate_clmm_lp",
+      "description": "Simulate concentrated liquidity (CLMM) Impermanent Loss, Capital Efficiency, and log-normal Out-of-Range probability on the active pool.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "depositUsd": { "type": "number", "description": "LP deposit amount in USD." },
+          "lowerPct": { "type": "number", "description": "Lower range bound percent (negative, e.g. -20)." },
+          "upperPct": { "type": "number", "description": "Upper range bound percent (positive, e.g. 25)." },
+          "horizonDays": { "type": "number", "description": "Holding horizon in days (1, 7, or 30)." },
+          "feeTierBps": { "type": "number", "description": "Pool fee tier in basis points (e.g. 25 or 100)." }
+        }
+      }
+    },
+    {
+      "name": "switch_terminal_tab",
+      "description": "Switch the visible TailGuard terminal panel tab.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tab": { "type": "string", "enum": ["audit", "clmm", "slippage", "backtest"] }
+        },
+        "required": ["tab"]
+      }
+    },
+    {
+      "name": "get_active_analysis",
+      "description": "Return the currently loaded TailGuard pre-trade verdict, risk score, VaR, Solana mint audit, and slippage curve as structured JSON.",
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ]
+}

@@ -25,6 +25,8 @@ Instead of guessing on thin Solana DEX pools, TailGuard fuses **CoinGecko Onchai
    - Replays real CoinGecko hourly OHLCV candles to compare unguarded buy-and-hold equity against TailGuard's rolling 6-hour volatility/drawdown circuit breaker.
 5. **On-Chain Solana Devnet Guardrail Receipt:**
    - Optional Phantom/Solflare wallet connection lets traders sign a zero-risk **Solana Devnet Memo** transaction (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`) recording their pre-trade risk score and verdict with a verifiable Solscan Devnet link.
+6. **Agentic-Era Native WebMCP Support (`document.modelContext` + Declarative HTML + `/.well-known/webmcp.json`):**
+   - Exposes 5 structured client-side tools (`search_solana_pools`, `audit_solana_pool`, `simulate_clmm_lp`, `switch_terminal_tab`, `get_active_analysis`) via [`src/lib/webmcp.ts`](src/lib/webmcp.ts) and declarative `toolname` / `tooldescription` form attributes so AI browser agents can invoke TailGuard natively without DOM scraping.
 
 ---
 

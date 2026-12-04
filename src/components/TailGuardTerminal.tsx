@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Cpu,
   Layers,
   RefreshCw,
   Search,
@@ -14,6 +15,7 @@ import {
   Sliders,
 } from "lucide-react";
 import { simulateClmmPosition } from "@/lib/quant";
+import { registerTailGuardWebMcpTools } from "@/lib/webmcp";
 import type { AnalysisResponse, PoolCandidate } from "@/lib/types";
 import { BacktestEquityChart, ClmmPayoffChart, OhlcvVolatilityChart } from "./QuantCharts";
 import { WalletGuardrailCommit } from "./WalletGuardrailCommit";
@@ -60,6 +62,13 @@ export function TailGuardTerminal() {
   const [lpUpperPct, setLpUpperPct] = useState(25);
   const [lpHorizonDays, setLpHorizonDays] = useState(7);
   const [lpFeeTierBps, setLpFeeTierBps] = useState(25);
+  const [webMcpState, setWebMcpState] = useState<{ active: boolean; source: string }>({
+    active: false,
+    source: "ready",
+  });
+
+  const latestAnalysisRef = useRef<AnalysisResponse | null>(null);
+  latestAnalysisRef.current = analysis;
 
   const runAnalysis = useCallback(
     async (opts: { pool?: string; mint?: string; size?: number; slip?: number } = {}) => {
@@ -107,6 +116,125 @@ export function TailGuardTerminal() {
       await loadPools();
       await runAnalysis({ mint: QUICK_MINTS[0].mint });
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Register Imperative WebMCP Tools (document.modelContext / navigator.modelContext)
+  useEffect(() => {
+    const reg = registerTailGuardWebMcpTools([
+      {
+        name: "search_solana_pools",
+        description: "Search live Solana DEX pools via CoinGecko Onchain API by symbol or SPL mint address.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Token symbol (e.g. JUP, BONK, WIF) or SPL mint address." },
+          },
+          required: ["query"],
+        },
+        execute: async (args) => {
+          const q = String(args.query || "").trim();
+          setSearchQuery(q);
+          const found = await loadPools(q);
+          return { count: found.length, pools: found.slice(0, 8) };
+        },
+      },
+      {
+        name: "audit_solana_pool",
+        description:
+          "Run TailGuard's 5-factor pre-trade guardrail audit (CoinGecko OHLCV VaR + Solana RPC Mint/Freeze/Token-2022 + Top-10 holders + Jupiter V6 slippage).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            mint: { type: "string", description: "Solana SPL mint address." },
+            poolAddress: { type: "string", description: "Optional Solana DEX pool address." },
+            tradeSizeUsd: { type: "number", description: "Intended order clip in USD (default 2500)." },
+            maxSlippagePct: { type: "number", description: "Maximum allowed slippage % (default 1.5)." },
+          },
+        },
+        execute: async (args) => {
+          const size = typeof args.tradeSizeUsd === "number" ? args.tradeSizeUsd : tradeSizeUsd;
+          const slip = typeof args.maxSlippagePct === "number" ? args.maxSlippagePct : maxSlippagePct;
+          setTradeSizeUsd(size);
+          setMaxSlippagePct(slip);
+          const qs = new URLSearchParams({ tradeSizeUsd: String(size), maxSlippagePct: String(slip) });
+          if (typeof args.poolAddress === "string" && args.poolAddress) qs.set("pool", args.poolAddress);
+          else if (typeof args.mint === "string" && args.mint) qs.set("mint", args.mint);
+          const res = await fetch(`/api/analyze?${qs.toString()}`);
+          const data = (await res.json()) as AnalysisResponse;
+          if (res.ok) {
+            setAnalysis(data);
+            setActiveTab("audit");
+          }
+          return data;
+        },
+      },
+      {
+        name: "simulate_clmm_lp",
+        description: "Simulate Concentrated Liquidity (CLMM) Impermanent Loss, Capital Efficiency, and Out-of-Range probability on the active Solana pool.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            depositUsd: { type: "number" },
+            lowerPct: { type: "number" },
+            upperPct: { type: "number" },
+            horizonDays: { type: "number" },
+            feeTierBps: { type: "number" },
+          },
+        },
+        execute: async (args) => {
+          const dep = typeof args.depositUsd === "number" ? args.depositUsd : lpDepositUsd;
+          const low = typeof args.lowerPct === "number" ? args.lowerPct : lpLowerPct;
+          const high = typeof args.upperPct === "number" ? args.upperPct : lpUpperPct;
+          const days = typeof args.horizonDays === "number" ? args.horizonDays : lpHorizonDays;
+          const bps = typeof args.feeTierBps === "number" ? args.feeTierBps : lpFeeTierBps;
+          setLpDepositUsd(dep);
+          setLpLowerPct(low);
+          setLpUpperPct(high);
+          setLpHorizonDays(days);
+          setLpFeeTierBps(bps);
+          setActiveTab("clmm");
+          const cur = latestAnalysisRef.current;
+          if (!cur) return { error: "No pool loaded yet." };
+          return simulateClmmPosition({
+            currentPriceUsd: cur.pool.priceUsd,
+            lowerPct: low,
+            upperPct: high,
+            depositUsd: dep,
+            horizonDays: days,
+            feeTierBps: bps,
+            reserveUsd: cur.pool.reserveUsd,
+            volume24hUsd: cur.pool.volume24hUsd,
+            annualizedVolPct: Math.max(15, cur.volatility.annualizedVolPct),
+          });
+        },
+      },
+      {
+        name: "switch_terminal_tab",
+        description: "Switch the visible TailGuard terminal panel tab (audit, clmm, slippage, backtest).",
+        inputSchema: {
+          type: "object",
+          properties: { tab: { type: "string", enum: ["audit", "clmm", "slippage", "backtest"] } },
+          required: ["tab"],
+        },
+        execute: async (args) => {
+          const t = String(args.tab || "audit");
+          if (t === "audit" || t === "clmm" || t === "slippage" || t === "backtest") {
+            setActiveTab(t);
+            return { ok: true, activeTab: t };
+          }
+          return { ok: false, error: "Invalid tab name" };
+        },
+      },
+      {
+        name: "get_active_analysis",
+        description: "Return the currently displayed TailGuard guardrail verdict, VaR, Solana mint audit, and slippage curve as JSON.",
+        inputSchema: { type: "object", properties: {} },
+        execute: async () => latestAnalysisRef.current ?? { status: "loading" },
+      },
+    ]);
+    setWebMcpState({ active: reg.active, source: reg.source });
+    return () => reg.cleanup();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -167,6 +295,20 @@ export function TailGuardTerminal() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <a
+            href="/.well-known/webmcp.json"
+            target="_blank"
+            rel="noreferrer"
+            title={
+              webMcpState.active
+                ? `WebMCP active via ${webMcpState.source} (5 imperative tools + declarative form)`
+                : "WebMCP manifest & declarative tools ready for agentic browsers"
+            }
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#A78BFA]/45 bg-[#1B1333] px-3 py-1 font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#DDD6FE] transition hover:border-[#A78BFA]"
+          >
+            <Cpu className="h-3.5 w-3.5 text-[#A78BFA]" />
+            {webMcpState.active ? "WebMCP Active · 5 Tools" : "WebMCP Ready · 5 Tools"}
+          </a>
           <span className="rounded-full border border-[#22D3EE]/40 bg-[#0D2133] px-3 py-1 font-mono-num text-[11px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
             {analysis?.dataSourceMode === "coingecko-pro"
               ? "CoinGecko Analyst API"
@@ -187,15 +329,28 @@ export function TailGuardTerminal() {
       {/* Search + Quick Solana Presets + Risk Controls */}
       <section className="mb-6 grid gap-4 lg:grid-cols-12">
         <div className="rounded-2xl border border-[#1B2842] bg-[#0C1220] p-4 lg:col-span-7">
-          <form onSubmit={handleSearchSubmit} className="flex flex-wrap gap-2">
+          <form
+            onSubmit={handleSearchSubmit}
+            className="flex flex-wrap gap-2"
+            {...({
+              toolname: "audit_solana_token",
+              tooldescription:
+                "Search and run a full TailGuard pre-trade risk audit on a Solana token symbol, DEX pool, or SPL mint address.",
+              toolautosubmit: "true",
+            } as Record<string, unknown>)}
+          >
             <div className="relative flex-1 min-w-[220px]">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
+                name="query"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search Solana token symbol, pool, or paste SPL Mint address..."
                 aria-label="Search Solana token or paste mint address"
+                {...({
+                  toolparamdescription: "Solana token symbol (e.g. JUP, BONK, WIF) or Base58 SPL mint address",
+                } as Record<string, unknown>)}
                 className="w-full rounded-xl border border-[#233354] bg-[#080D18] py-2.5 pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-[#22D3EE] focus:outline-none"
               />
             </div>
